@@ -35,3 +35,5 @@ API for the IC-910 Go server.
       (`\password <md5>`, constant-time compare, exact upstream exemption list,
       `RPRT -19` gate) implemented like upstream `-A`, off by default; streaming
       answered `RPRT -4` (ENIMPL) = parity for a rig without audio.
+- 2025-09-17: work-unit commit b26e6c4 on master — "docs(plan): add rigctld
+  wire protocol support with parity rule" (maintainer approved direct-to-master).
