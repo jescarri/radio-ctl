@@ -268,7 +268,10 @@ func (r *FakeRig) Transceive(frame []byte, wantData bool) (bool, []byte, error) 
 		switch *sub {
 		case civ.S_TONE_RPTR, civ.S_TONE_SQL:
 			r.ToneDTCS = false
-			if len(data) >= 1 {
+			// CTCSS is sent as tenths of Hz in 3 big-endian BCD bytes (Hamlib).
+			if len(data) >= 3 {
+				r.Tone = int(civ.FromBCDBE(data[:3]))
+			} else if len(data) >= 1 {
 				r.Tone = int(data[0])
 			}
 			return true, nil, nil

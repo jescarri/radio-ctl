@@ -152,3 +152,21 @@ func TestModeMap(t *testing.T) {
 		}
 	}
 }
+
+func TestBCDBERoundTrip(t *testing.T) {
+	for _, v := range []uint64{0, 1, 885, 2530, 999999} {
+		b, err := ToBCDBE(v, 6)
+		if err != nil {
+			t.Fatalf("ToBCDBE(%d): %v", v, err)
+		}
+		if got := FromBCDBE(b); got != v {
+			t.Fatalf("FromBCDBE(ToBCDBE(%d)) = %d", v, got)
+		}
+	}
+	// CTCSS 88.5 Hz -> 885 tenths -> big-endian BCD 00 08 85 (Hamlib to_bcd_be).
+	b, _ := ToBCDBE(885, 6)
+	want := []byte{0x00, 0x08, 0x85}
+	if !bytes.Equal(b, want) {
+		t.Fatalf("ToBCDBE(885,6) = % X, want % X", b, want)
+	}
+}

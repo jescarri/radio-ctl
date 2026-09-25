@@ -2,6 +2,8 @@ package civ
 
 // Command bytes (C_*) from Hamlib icom_defs.h — the subset the IC-910 uses.
 const (
+	C_SND_FREQ = 0x00 // Send frequency data (transceive; radio-pushed).
+	C_SND_MODE = 0x01 // Send mode data (transceive; radio-pushed).
 	C_SET_FREQ   = 0x05 // Set frequency.
 	C_RD_FREQ    = 0x03 // Read frequency.
 	C_SET_MODE   = 0x06 // Set mode.

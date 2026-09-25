@@ -44,3 +44,38 @@ func FromBCD(b []byte) uint64 {
 func EncodeFreq(freqHz uint64) ([]byte, error) {
 	return ToBCD(freqHz, FreqDigitsIC910)
 }
+
+// ToBCDBE encodes value as big-endian packed BCD nibbles (Hamlib to_bcd_be):
+// each byte holds two decimal digits with the high nibble = tens and low nibble
+// = units, most-significant pair first. `digits` must be even.
+// Example: 885, 6 digits -> 00 08 85 (CTCSS tone in tenths of Hz).
+func ToBCDBE(value uint64, digits int) ([]byte, error) {
+	if digits < 2 || digits%2 != 0 {
+		return nil, ErrBCDRange
+	}
+	max := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(digits)), nil)
+	if new(big.Int).SetUint64(value).Cmp(max) >= 0 {
+		return nil, ErrBCDRange
+	}
+	// Extract decimal digits most-significant first, zero-padded.
+	digs := make([]int, digits)
+	for i := digits - 1; i >= 0; i-- {
+		digs[i] = int(value % 10)
+		value /= 10
+	}
+	out := make([]byte, digits/2)
+	for i := range out {
+		out[i] = byte(digs[2*i]<<4 | digs[2*i+1])
+	}
+	return out, nil
+}
+
+// FromBCDBE decodes big-endian packed BCD nibbles (inverse of ToBCDBE).
+func FromBCDBE(b []byte) uint64 {
+	var v uint64
+	for _, c := range b {
+		v = v*10 + uint64(c>>4)
+		v = v*10 + uint64(c&0x0F)
+	}
+	return v
+}

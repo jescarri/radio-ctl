@@ -1,0 +1,298 @@
+package rig
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/transport"
+)
+
+// newTestRig builds a Rig over a FakeRig with PTT allowed (test default).
+func newTestRig(t *testing.T) (*Rig, *transport.FakeRig) {
+	t.Helper()
+	fr := transport.NewFakeRig()
+	r, err := New(Config{Transport: fr, EnableEvents: true})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	return r, fr
+}
+
+func TestFreqRoundTrip(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetFreq(VFOMain, 145000000); err != nil {
+		t.Fatalf("SetFreq: %v", err)
+	}
+	got, err := r.GetFreq(VFOMain)
+	if err != nil {
+		t.Fatalf("GetFreq: %v", err)
+	}
+	if got != 145000000 {
+		t.Fatalf("freq = %d, want 145000000", got)
+	}
+}
+
+func TestModeRoundTrip(t *testing.T) {
+	r, _ := newTestRig(t)
+	for _, m := range []civ.Mode{civ.ModeUSB, civ.ModeCW, civ.ModeFM} {
+		if err := r.SetMode(VFOMain, m, civ.PassbandOmit); err != nil {
+			t.Fatalf("SetMode(%v): %v", m, err)
+		}
+		got, _, err := r.GetMode(VFOMain)
+		if err != nil {
+			t.Fatalf("GetMode: %v", err)
+		}
+		if got != m {
+			t.Fatalf("mode = %d, want %d", got, m)
+		}
+	}
+}
+
+func TestVFOSelectAndXchg(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetVFO(VFOMain); err != nil {
+		t.Fatalf("SetVFO(MAIN): %v", err)
+	}
+	v, _ := r.GetVFO()
+	if v != VFOMain {
+		t.Fatalf("active VFO = %v, want MAIN", v)
+	}
+	if err := r.XCHG(); err != nil {
+		t.Fatalf("XCHG: %v", err)
+	}
+	v, _ = r.GetVFO()
+	if v != VFOSub {
+		t.Fatalf("after XCHG active VFO = %v, want SUB", v)
+	}
+}
+
+func TestPTTAllowed(t *testing.T) {
+	r, fr := newTestRig(t)
+	if err := r.SetPTT(true); err != nil {
+		t.Fatalf("SetPTT(true): %v", err)
+	}
+	if !fr.PTT {
+		t.Fatal("FakeRig PTT not set")
+	}
+	on, _ := r.GetPTT()
+	if !on {
+		t.Fatal("GetPTT = false, want true")
+	}
+}
+
+func TestPTTBlocked(t *testing.T) {
+	fr := transport.NewFakeRig()
+	r, err := New(Config{Transport: fr, PTTPolicy: PTTBlock})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer r.Close()
+
+	err = r.SetPTT(true)
+	if err == nil {
+		t.Fatal("SetPTT should be blocked")
+	}
+	var blocked *ErrPTTBlocked
+	if !errors.As(err, &blocked) {
+		t.Fatalf("expected ErrPTTBlocked, got %v", err)
+	}
+	if fr.PTT {
+		t.Fatal("FakeRig PTT must not change when policy blocks")
+	}
+	on, _ := r.GetPTT()
+	if on {
+		t.Fatal("cache PTT must stay false when blocked")
+	}
+}
+
+func TestDCDRead(t *testing.T) {
+	r, fr := newTestRig(t)
+	// DCD is modeled as the squelch-condition meter (C_RD_SQSM S_METER_SQL).
+	fr.SetMeter(civ.S_METER_SQL, 1)
+	dcd, err := r.GetDCD()
+	if err != nil {
+		t.Fatalf("GetDCD: %v", err)
+	}
+	if !dcd {
+		t.Fatal("DCD = false, want true")
+	}
+}
+
+func TestSplitAndAntenna(t *testing.T) {
+	r, fr := newTestRig(t)
+	if err := r.SetSplit(SplitDupPos); err != nil {
+		t.Fatalf("SetSplit: %v", err)
+	}
+	got, _ := r.GetSplit()
+	if got != SplitDupPos {
+		t.Fatalf("split = %v, want DupPos", got)
+	}
+	if err := r.SetAnt(2); err != nil {
+		t.Fatalf("SetAnt: %v", err)
+	}
+	if fr.Ant != civ.S_ANT_2 {
+		t.Fatalf("FakeRig ant = %d, want %d", fr.Ant, civ.S_ANT_2)
+	}
+}
+
+func TestFuncLevelMeter(t *testing.T) {
+	r, fr := newTestRig(t)
+	if err := r.SetFunc(FuncVOX, true); err != nil {
+		t.Fatalf("SetFunc(VOX): %v", err)
+	}
+	if !fr.Funcs[civ.S_FUNC_VOX] {
+		t.Fatal("FakeRig VOX func not set")
+	}
+	if err := r.SetLevel(LvlRF, 20); err != nil {
+		t.Fatalf("SetLevel(RF): %v", err)
+	}
+	if fr.Levels[civ.S_LV_RF] != 20 {
+		t.Fatalf("FakeRig RF level = %d, want 20", fr.Levels[civ.S_LV_RF])
+	}
+
+	fr.SetMeter(civ.S_METER_SWR, 7)
+	v, err := r.GetMeter(MeterSWR)
+	if err != nil {
+		t.Fatalf("GetMeter(SWR): %v", err)
+	}
+	if v != 7 {
+		t.Fatalf("SWR meter = %d, want 7", v)
+	}
+}
+
+func TestToneAndDCS(t *testing.T) {
+	r, fr := newTestRig(t)
+	if err := r.SetCTCSS(88.5); err != nil {
+		t.Fatalf("SetCTCSS: %v", err)
+	}
+	if fr.Tone != 885 { // 88.5 Hz in 0.1 Hz units.
+		t.Fatalf("FakeRig tone = %d, want 885", fr.Tone)
+	}
+	if err := r.SetDCS(23); err != nil {
+		t.Fatalf("SetDCS: %v", err)
+	}
+	if !fr.ToneDTCS || fr.Tone != 23 {
+		t.Fatalf("FakeRig DCS = dtcs=%v code=%d, want true/23", fr.ToneDTCS, fr.Tone)
+	}
+}
+
+func TestMemoryOps(t *testing.T) {
+	r, fr := newTestRig(t)
+	if err := r.SetMem(12); err != nil {
+		t.Fatalf("SetMem: %v", err)
+	}
+	if fr.MemCh != 12 {
+		t.Fatalf("FakeRig mem = %d, want 12", fr.MemCh)
+	}
+	for _, op := range []func() error{r.WriteMem, r.Mem2VFO, r.ClearMem} {
+		if err := op(); err != nil {
+			t.Fatalf("memory op: %v", err)
+		}
+	}
+	if err := r.SetMem(500); err == nil {
+		t.Fatal("SetMem(500) should be out of range")
+	}
+}
+
+func TestScanPowerMorse(t *testing.T) {
+	r, fr := newTestRig(t)
+	if err := r.Scan(ScanStartMem); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if err := r.SetPower(PwrOff); err != nil {
+		t.Fatalf("SetPower: %v", err)
+	}
+	if fr.Power != civ.S_PWR_OFF {
+		t.Fatalf("FakeRig power = %d, want off", fr.Power)
+	}
+	if err := r.SendMorse("SO"); err != nil {
+		t.Fatalf("SendMorse: %v", err)
+	}
+	if err := r.SendDTMF("1234"); !errors.Is(err, ErrNotImplemented) {
+		t.Fatalf("SendDTMF should be not-implemented, got %v", err)
+	}
+}
+
+func TestSatelliteAndBandscope(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetSatMode(true); err != nil {
+		t.Fatalf("SetSatMode: %v", err)
+	}
+	on, _ := r.GetSatMode()
+	if !on {
+		t.Fatal("sat mode = false, want true")
+	}
+	if err := r.SetSatMem(3); err != nil {
+		t.Fatalf("SetSatMem: %v", err)
+	}
+	if _, err := r.ReadSatMem(3); !errors.Is(err, ErrNotImplemented) {
+		t.Fatalf("ReadSatMem should be not-implemented, got %v", err)
+	}
+	if err := r.SetBandScope(true); err != nil {
+		t.Fatalf("SetBandScope: %v", err)
+	}
+	bs, _ := r.GetBandScope()
+	if !bs {
+		t.Fatal("bandscope = false, want true")
+	}
+	if err := r.SetSweepInterval(5); err != nil {
+		t.Fatalf("SetSweepInterval: %v", err)
+	}
+	if err := r.SetSweepInterval(7); err == nil {
+		t.Fatal("SetSweepInterval(7) should be invalid")
+	}
+}
+
+func TestTransceiveReconciliation(t *testing.T) {
+	r, _ := newTestRig(t)
+	evtCh := make(chan Event, 1)
+	sub := r.Bus().Subscribe(func(e Event) { evtCh <- e })
+	defer sub.Unsubscribe()
+
+	// Radio pushes a transceive frequency frame for 146.520 MHz.
+	bcd, _ := civ.EncodeFreq(146520000)
+	frame := civ.BuildFrame(0x60, civ.CTRLID, civ.C_SND_FREQ, civ.SNone, bcd)
+	if err := r.Events().Push(frame); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+
+	// The listener delivers asynchronously; wait for the bus event.
+	var got Event
+	select {
+	case got = <-evtCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for transceive reconciliation event")
+	}
+	if got.Kind != EventStateChanged || got.Field != "freq" {
+		t.Fatalf("event = %+v, want StateChanged/freq", got)
+	}
+
+	f, ok := func() (uint64, bool) {
+		r.st.mu.RLock()
+		defer r.st.mu.RUnlock()
+		v, present := r.st.freq[VFOMain]
+		return v, present
+	}()
+	if !ok || f != 146520000 {
+		t.Fatalf("cache freq = %d (present=%v), want 146520000", f, ok)
+	}
+}
+
+func TestResync(t *testing.T) {
+	r, fr := newTestRig(t)
+	fr.Freq = 435000000
+	if err := r.Resync(); err != nil {
+		t.Fatalf("Resync: %v", err)
+	}
+	f, _ := r.GetFreq(VFOMain)
+	if f != 435000000 {
+		t.Fatalf("after resync freq = %d, want 435000000", f)
+	}
+	snap := r.StateSnapshot()
+	if snap["active_vfo"] != "MAIN" {
+		t.Fatalf("snapshot active_vfo = %v, want MAIN", snap["active_vfo"])
+	}
+}
