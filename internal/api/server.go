@@ -239,15 +239,47 @@ func (s *Server) handleSetMem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int{"mem": req.Mem})
 }
 
-// Satellite endpoints (T12): the IC-910 satellite methods are not yet on
-// rig.Command, so both GET and POST answer 501 with a stable contract.
+// Satellite endpoints (T12/D2): uplink/downlink pairing over rig.Command.
 func (s *Server) handleGetSatellite(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "satellite not implemented (pending T12)"})
+	pair, err := s.cmd.GetSatellitePair()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	satMode, _ := s.cmd.GetSatMode()
+	writeJSON(w, http.StatusOK, satelliteState{
+		SatMode:    satMode,
+		UplinkHz:   pair.UplinkHz,
+		UpMode:     modeName(pair.UplinkMode),
+		DownlinkHz: pair.DownlinkHz,
+		DownMode:   modeName(pair.DownlinkMode),
+	})
 }
 
 func (s *Server) handleSetSatellite(w http.ResponseWriter, r *http.Request) {
-	_ = decodeBody(r, &struct{}{}) // drain the body so keep-alive stays clean.
-	writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "satellite not implemented (pending T12)"})
+	var req satelliteReq
+	if err := decodeBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: " + err.Error()})
+		return
+	}
+	pair := rig.SatellitePair{}
+	if req.DownlinkHz != nil {
+		pair.DownlinkHz = *req.DownlinkHz
+	}
+	if m, ok := modeByName(req.DownMode); ok && req.DownMode != "" {
+		pair.DownlinkMode = m
+	}
+	if req.UplinkHz != nil {
+		pair.UplinkHz = *req.UplinkHz
+	}
+	if m, ok := modeByName(req.UpMode); ok && req.UpMode != "" {
+		pair.UplinkMode = m
+	}
+	if err := s.cmd.SetSatellitePair(pair); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "configured"})
 }
 
 func (s *Server) handleGetBandscope(w http.ResponseWriter, _ *http.Request) {

@@ -100,6 +100,8 @@ type Command interface {
 	SetSatMem(n int) error
 	ReadSatMem(n int) (SatMem, error)
 	WriteSatMem(n int, m SatMem) error
+	SetSatellitePair(p SatellitePair) error
+	GetSatellitePair() (SatellitePair, error)
 	SetBandScope(on bool) error
 	GetBandScope() (bool, error)
 	SetSweepInterval(s int) error

@@ -140,14 +140,33 @@ func TestAPIMetersAndBandscope(t *testing.T) {
 	}
 }
 
-func TestAPISatelliteNotImplemented(t *testing.T) {
+func TestAPISatellitePair(t *testing.T) {
 	ts, _ := newTestServer(t, rig.PTTAllow)
 
-	if code, _ := do(t, http.MethodGet, ts.URL+"/api/v1/satellite", nil); code != http.StatusNotImplemented {
-		t.Fatalf("get_satellite = %d, want 501", code)
+	// Configure an uplink/downlink pair.
+	code, body := do(t, http.MethodPost, ts.URL+"/api/v1/satellite", map[string]any{
+		"downlink_hz": 145120000, "down_mode": "USB",
+		"uplink_hz":   435175000, "up_mode":   "FM",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("set_satellite = %d %v", code, body)
 	}
-	if code, _ := do(t, http.MethodPost, ts.URL+"/api/v1/satellite", map[string]any{"mode": "USB"}); code != http.StatusNotImplemented {
-		t.Fatalf("set_satellite = %d, want 501", code)
+
+	// Read it back.
+	code, st := do(t, http.MethodGet, ts.URL+"/api/v1/satellite", nil)
+	if code != http.StatusOK {
+		t.Fatalf("get_satellite = %d %v", code, st)
+	}
+	if st["sat_mode"] != true {
+		t.Fatalf("sat_mode = %v, want true", st["sat_mode"])
+	}
+	if st["downlink_hz"] != float64(145120000) || st["uplink_hz"] != float64(435175000) {
+		t.Fatalf("satellite pair = %v", st)
+	}
+
+	// Incomplete pair (missing uplink) -> 502 (rig rejects).
+	if code, _ := do(t, http.MethodPost, ts.URL+"/api/v1/satellite", map[string]any{"downlink_hz": 145000000}); code != http.StatusBadGateway {
+		t.Fatalf("incomplete pair = %d, want 502", code)
 	}
 }
 

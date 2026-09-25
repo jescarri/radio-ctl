@@ -60,6 +60,43 @@ func (r *Rig) ReadSatMem(n int) (SatMem, error) {
 // now (D2), to be completed with the Phase 3 memory manager.
 func (r *Rig) WriteSatMem(n int, m SatMem) error { return ErrNotImplemented }
 
+// SetSatellitePair configures uplink/downlink satellite operation (D2): it sets
+// VFO A to the downlink frequency/mode and VFO B to the uplink frequency/mode,
+// then enables SATMODE. This is the IC-910H's split-based satellite mode.
+func (r *Rig) SetSatellitePair(p SatellitePair) error {
+	if p.DownlinkHz == 0 || p.UplinkHz == 0 {
+		return fmt.Errorf("rig: satellite pair requires both downlink and uplink frequencies")
+	}
+	// Downlink -> VFO A (receive), uplink -> VFO B (transmit).
+	if err := r.SetMode(VFOA, p.DownlinkMode, 2); err != nil {
+		return err
+	}
+	if err := r.SetFreq(VFOA, p.DownlinkHz); err != nil {
+		return err
+	}
+	if err := r.SetMode(VFOMB, p.UplinkMode, 2); err != nil {
+		return err
+	}
+	if err := r.SetFreq(VFOMB, p.UplinkHz); err != nil {
+		return err
+	}
+	if err := r.SetSatMode(true); err != nil {
+		return err
+	}
+	r.st.mu.Lock()
+	r.st.satPair = p
+	r.st.mu.Unlock()
+	r.bus.Publish(StateChanged("satellite", 0))
+	return nil
+}
+
+// GetSatellitePair returns the tracked uplink/downlink satellite configuration.
+func (r *Rig) GetSatellitePair() (SatellitePair, error) {
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	return r.st.satPair, nil
+}
+
 // --- Bandscope (D3) ---
 
 // SetBandScope enables/disables the simple bandscope (IC-910H C_CTL_MEM).

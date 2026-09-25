@@ -52,6 +52,7 @@ type state struct {
 
 	memCh     int
 	satMode   bool
+	satPair   SatellitePair
 	bandScope bool
 	sweepIntv int // seconds (3/5/10).
 }

@@ -353,3 +353,50 @@ func TestRITRoundTrip(t *testing.T) {
 		t.Fatalf("cached xit = %d, want -250", got)
 	}
 }
+
+// TestSatellitePair pins D2 uplink/downlink pairing: sets both VFOs and enables
+// SATMODE, and the pair is readable back from state.
+func TestSatellitePair(t *testing.T) {
+	r, _ := newTestRig(t)
+	pair := SatellitePair{
+		DownlinkHz:   145_120_000, DownlinkMode: civ.ModeUSB,
+		UplinkHz:     435_175_000, UplinkMode: civ.ModeFM,
+	}
+	if err := r.SetSatellitePair(pair); err != nil {
+		t.Fatalf("SetSatellitePair: %v", err)
+	}
+	got, err := r.GetSatellitePair()
+	if err != nil {
+		t.Fatalf("GetSatellitePair: %v", err)
+	}
+	if got != pair {
+		t.Fatalf("pair = %+v, want %+v", got, pair)
+	}
+	// Both VFOs should carry the paired frequencies in the authoritative cache
+	// (per-VFO; FakeRig stores a single freq so we assert on the cache, not a re-read).
+	r.st.mu.RLock()
+	aFreq, bFreq := r.st.freq[VFOA], r.st.freq[VFOMB]
+	aMode, bMode := r.st.mode[VFOA], r.st.mode[VFOMB]
+	r.st.mu.RUnlock()
+	if aFreq != pair.DownlinkHz || aMode != pair.DownlinkMode {
+		t.Fatalf("VFO A = %d/%s, want downlink %d/%s", aFreq, aMode, pair.DownlinkHz, pair.DownlinkMode)
+	}
+	if bFreq != pair.UplinkHz || bMode != pair.UplinkMode {
+		t.Fatalf("VFO B = %d/%s, want uplink %d/%s", bFreq, bMode, pair.UplinkHz, pair.UplinkMode)
+	}
+	// SATMODE should be enabled.
+	if on, _ := r.GetSatMode(); !on {
+		t.Fatal("satmode should be ON after SetSatellitePair")
+	}
+}
+
+// TestSatellitePairValidation rejects an incomplete pair (missing a frequency).
+func TestSatellitePairValidation(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetSatellitePair(SatellitePair{UplinkHz: 435_000_000}); err == nil {
+		t.Fatal("SetSatellitePair without downlink should be rejected")
+	}
+	if err := r.SetSatellitePair(SatellitePair{DownlinkHz: 145_000_000}); err == nil {
+		t.Fatal("SetSatellitePair without uplink should be rejected")
+	}
+}

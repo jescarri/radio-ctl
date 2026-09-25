@@ -238,3 +238,13 @@ type SatMem struct {
 	Freq uint64   // Hz.
 	Mode civ.Mode // Operating mode.
 }
+
+// SatellitePair is the uplink/downlink pairing for satellite operation (D2).
+// Convention: downlink = the frequency you receive (satellite transmit),
+// mapped to VFO A; uplink = the frequency you transmit, mapped to VFO B.
+type SatellitePair struct {
+	DownlinkHz   uint64   // Hz, receive (VFO A).
+	DownlinkMode civ.Mode
+	UplinkHz     uint64   // Hz, transmit (VFO B).
+	UplinkMode   civ.Mode
+}

@@ -36,14 +36,12 @@ type memReq struct {
 	Mem int `json:"mem"`
 }
 
-// satelliteReq is the body for POST /api/v1/satellite.
+// satelliteReq is the body for POST /api/v1/satellite (uplink/downlink pair, D2).
 type satelliteReq struct {
-	Mode         *string `json:"mode,omitempty"`
-	UplinkHz     *uint64 `json:"uplink_hz,omitempty"`
-	DownlinkHz   *uint64 `json:"downlink_hz,omitempty"`
-	UpMode       *string `json:"up_mode,omitempty"`
-	DownMode     *string `json:"down_mode,omitempty"`
-	Mem          *int    `json:"mem,omitempty"`
+	DownlinkHz *uint64 `json:"downlink_hz,omitempty"`
+	DownMode   string  `json:"down_mode,omitempty"` // "LSB"|"USB"|"CW"|"FM"
+	UplinkHz   *uint64 `json:"uplink_hz,omitempty"`
+	UpMode     string  `json:"up_mode,omitempty"`
 }
 
 // bandscopeReq is the body for POST /api/v1/bandscope.
@@ -61,16 +59,13 @@ type meters struct {
 	COMP      int `json:"comp"`
 }
 
-// satelliteState is the JSON shape for the satellite endpoints. The IC-910
-// satellite methods land in T12; until then the API answers 501 with this shape
-// reserved so clients have a stable contract.
+// satelliteState is the JSON shape for GET /api/v1/satellite (D2).
 type satelliteState struct {
-	Mode       string `json:"mode"`
+	SatMode    bool   `json:"sat_mode"`
 	UplinkHz   uint64 `json:"uplink_hz"`
-	DownlinkHz uint64 `json:"downlink_hz"`
 	UpMode     string `json:"up_mode"`
+	DownlinkHz uint64 `json:"downlink_hz"`
 	DownMode   string `json:"down_mode"`
-	Mem        int    `json:"mem"`
 }
 
 // bandscopeState mirrors the current on/off bandscope surface (T13 adds sweep
