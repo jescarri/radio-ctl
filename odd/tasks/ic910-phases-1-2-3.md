@@ -64,11 +64,11 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
       `\client_version`; VFO-mode (`-o`) token handling incl. `\set_vfo_opt`. Tests. — commit 8bc44fe
 - [x] T7b Parity fix: rigctl short-form letters corrected to Hamlib (T/t=ptt, d/D=dcs,
       0x8b=dcd, p/P=parm). — commit feae038
-- [ ] T9 Full command table → CI-V: freq/mode/split/rit/xit/ts, PTT/DCD poll, rptr
+- [x] T9 Full command table → CI-V: freq/mode/split/rit/xit/ts, PTT/DCD poll, rptr
       shift/offs, CTCSS/DCS+SQL, vfo/mem/bank/channel (incl. multi-line `\set_channel`),
       scan/vfo_op, func/level/parm, ant, trn, reset, powerstat (+power gating → -20),
       send_morse/stop/wait, DTMF, info, conf get/set, lock mode; **ERP** for every command.
-- [ ] T10 Daemon ops: `\pause`, `\halt`, `\password <md5>` (constant-time, exact upstream
+- [x] T10 Daemon ops: `\pause`, `\halt`, `\password <md5>` (constant-time, exact upstream
       exemption list, `RPRT -19` gate, off by default), `\set_cache`/`\get_twiddle`
       no-op-with-correct-response. Tests.
 
