@@ -48,7 +48,7 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
 
 ### Phase 1 — rigctl command parity
 - [ ] T4 Finalize shared Command interface covering full §1.2 table; document contract.
-- [ ] T5 `internal/api`: HTTP handlers for full command table (freq/mode/vfo, PTT/DCD,
+- [x] T5 `internal/api`: HTTP handlers for full command table (freq/mode/vfo, PTT/DCD,
       split/duplex, levels, funcs, CTCSS/repeater, memory select/write/read/clear, scan,
       VFO ops, tuning step, attenuator, antenna, power, DTMF, Morse) + WS hub. Tests.
 - [ ] T6 `cmd/rigctl-golang`: CLI speaking rigctl grammar (upper=set/lower=get), doubles
