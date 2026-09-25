@@ -47,7 +47,7 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
       invalidation), the shared **Command interface**, op→CI-V mapping. Tests. — commit 5adc284
 
 ### Phase 1 — rigctl command parity
-- [ ] T4 Finalize shared Command interface covering full §1.2 table; document contract.
+- [x] T4 Finalize shared Command interface covering full §1.2 table; document contract.
 - [x] T5 `internal/api`: HTTP handlers for full command table (freq/mode/vfo, PTT/DCD,
       split/duplex, levels, funcs, CTCSS/repeater, memory select/write/read/clear, scan,
       VFO ops, tuning step, attenuator, antenna, power, DTMF, Morse) + WS hub. Tests.
