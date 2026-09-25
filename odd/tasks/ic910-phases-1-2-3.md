@@ -55,13 +55,15 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
       as conformance harness; can also speak wire protocol against a daemon. Tests.
 
 ### Phase 2 — rigctld wire protocol (D11)
-- [ ] T7 `internal/rigctld`: line reader (LF/CRLF), command tokenizer, dispatcher over
+- [x] T7 `internal/rigctld`: line reader (LF/CRLF), command tokenizer, dispatcher over
       Command interface; RPRT + error-code mapping (§1.5 table); `--legacy-responses`;
       per-connection goroutines, 128-client cap; unknown→silent; `#` comments silent;
-      `?` help no-RPRT. Tests.
-- [ ] T8 Handshake/discovery: `\chk_vfo` (bare 0/1), `\dump_state` protocol-v1 fixed-
+      `?` help no-RPRT. Tests. — commit 34b7726
+- [x] T8 Handshake/discovery: `\chk_vfo` (bare 0/1), `\dump_state` protocol-v1 fixed-
       position emitter from IC-910 caps, `\dump_caps`, `\hamlib_version`,
-      `\client_version`; VFO-mode (`-o`) token handling incl. `\set_vfo_opt`. Tests.
+      `\client_version`; VFO-mode (`-o`) token handling incl. `\set_vfo_opt`. Tests. — commit 8bc44fe
+- [x] T7b Parity fix: rigctl short-form letters corrected to Hamlib (T/t=ptt, d/D=dcs,
+      0x8b=dcd, p/P=parm). — commit feae038
 - [ ] T9 Full command table → CI-V: freq/mode/split/rit/xit/ts, PTT/DCD poll, rptr
       shift/offs, CTCSS/DCS+SQL, vfo/mem/bank/channel (incl. multi-line `\set_channel`),
       scan/vfo_op, func/level/parm, ant, trn, reset, powerstat (+power gating → -20),
@@ -87,6 +89,13 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
 - 2026-09-24: Feature created from docs/PLAN.md. Maintainer decisions: fake-rig first;
   live read/write only with explicit per-command approval; PTT never without approval.
   Sequence chosen: build all phases against fake rig, then gated live testing.
+- 2026-09-24: rigctld core (T7) + handshake emitters (T8) complete; parity letters
+  fixed (feae038). Authoritative command table extracted from Hamlib rigctl_parse.c
+  lines 318-437 (all short-form letters + hex-escape codes 0x87/0x8b/0x90-0x98/
+  0xa0-0xaa/0xf0-0xf6). REMAINING: T9 (full command table incl. hex-escape cmds,
+      multi-line set_channel, ERP per cmd), T10 (daemon ops pause/halt/password/cache/
+      twiddle/lock_mode), T5 (internal/api HTTP+WS), T6 (cmd/rigctl-golang CLI),
+      T11-T17 (Phase 3 delta wiring — mostly stubbed in rig already).
 - 2026-09-24: Foundation T1-T3 complete on branch feature/ic910-phases-1-2-3.
   Ground truth pulled from local Hamlib (../Hamlib):
   real CI-V frame is `FE FE addr ctrl cmd [sub] data FD` (NOT the plan's AA..AA note);

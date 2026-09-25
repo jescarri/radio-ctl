@@ -34,6 +34,18 @@ type Command interface {
 	// Split / duplex.
 	SetSplit(m SplitMode) error
 	GetSplit() (SplitMode, error)
+	SetSplitVFO(on bool, txvfo VFO) error
+	GetSplitVFO() (bool, VFO, error)
+	SetSplitFreq(hz uint64) error
+	GetSplitFreq() (uint64, error)
+	SetSplitMode(m civ.Mode, pb int) error
+	GetSplitMode() (civ.Mode, int, error)
+	SetTrn(on bool) error
+	GetTrn() (bool, error)
+
+	// Tuning step.
+	SetTS(hz int) error
+	GetTS() (int, error)
 
 	// RIT / XIT (D1).
 	SetRIT(hz int) error

@@ -33,8 +33,10 @@ type state struct {
 	ptt       bool
 	dcd       bool
 	split     SplitMode
+	trn       bool
 	rit       int // Hz.
 	xit       int // Hz.
+	tsStep    int // Hz (tuning step).
 	ant       int // 1 or 2.
 	att       int // dB (0 = off).
 	power     PowerState

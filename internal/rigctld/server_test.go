@@ -48,6 +48,25 @@ func (s *stubRig) callsList() []string {
 	return out
 }
 
+// calledAny reports whether every one of the given method names appears in the
+// recorded call log (order-independent).
+func (s *stubRig) calledAny(names ...string) bool {
+	list := s.callsList()
+	for _, want := range names {
+		found := false
+		for _, c := range list {
+			if strings.HasPrefix(c, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 // rig.Command — the methods the T7 dispatcher wires.
 func (s *stubRig) GetFreq(vfo rig.VFO) (uint64, error) {
 	s.record("GetFreq", vfo.String())
@@ -137,6 +156,18 @@ func (s *stubRig) WriteSatMem(n int, m rig.SatMem) error { return rig.ErrNotImpl
 func (s *stubRig) GetBandScope() (bool, error)           { return false, nil }
 func (s *stubRig) SetBandScope(on bool) error            { return nil }
 func (s *stubRig) SetSweepInterval(sec int) error        { return nil }
+
+// Split family + tuning step + transceive (added to rig.Command in T9).
+func (s *stubRig) SetSplitVFO(on bool, v rig.VFO) error  { s.record("SetSplitVFO"); return nil }
+func (s *stubRig) GetSplitVFO() (bool, rig.VFO, error)   { return false, rig.VFOMain, nil }
+func (s *stubRig) SetSplitFreq(hz uint64) error          { s.record("SetSplitFreq"); return nil }
+func (s *stubRig) GetSplitFreq() (uint64, error)         { return 0, nil }
+func (s *stubRig) SetSplitMode(m civ.Mode, pb int) error { s.record("SetSplitMode"); return nil }
+func (s *stubRig) GetSplitMode() (civ.Mode, int, error)  { return civ.ModeUSB, -1, nil }
+func (s *stubRig) SetTrn(on bool) error                  { s.record("SetTrn"); return nil }
+func (s *stubRig) GetTrn() (bool, error)                 { return true, nil }
+func (s *stubRig) SetTS(hz int) error                    { s.record("SetTS"); return nil }
+func (s *stubRig) GetTS() (int, error)                   { return 100, nil }
 
 var _ rig.Command = (*stubRig)(nil)
 
@@ -485,6 +516,66 @@ func TestWireGetPTTAndDCD(t *testing.T) {
 	got = c.send("\x8b")
 	if len(got) != 2 || got[0] != "0" || got[1] != "RPRT 0" {
 		t.Fatalf("get_dcd = %q, want [0 RPRT 0]", got)
+	}
+}
+
+// TestWireFullCommandTable exercises the T9 command bindings over the wire:
+// set commands ack RPRT 0, get commands emit a value line + RPRT 0, and
+// unsupported ops (bank, dcs_sql, recv_dtmf) return ENIMPL (-4).
+func TestWireFullCommandTable(t *testing.T) {
+	stub := &stubRig{getFreqHz: 145000000}
+	addr, cleanup := startServer(t, stub, Config{})
+	defer cleanup()
+
+	c := dial(t, addr)
+	defer c.close()
+
+	// set commands -> RPRT 0.
+	for _, line := range []string{"V MAIN", "J 1000", "Z -500", "S ON", "I 435000000",
+		"X USB", "N 100", "L RF 20", "U VOX ON", "R DUP+", "O 6000000", "C 88.5",
+		"Y 2", "\x87 ON", "E 12", "b SO", "A 1", "D 45", "H 12", "T 0"} {
+		if got := c.send(line); len(got) != 1 || got[0] != "RPRT 0" {
+			t.Fatalf("set %q = %q, want [RPRT 0]", line, got)
+		}
+	}
+
+	// get commands -> value + RPRT 0.
+	if got := c.send("v"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_vfo = %q", got)
+	}
+	if got := c.send("j"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_rit = %q", got)
+	}
+	if got := c.send("l RF"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_level = %q", got)
+	}
+	if got := c.send("u VOX"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_func = %q", got)
+	}
+	if got := c.send("c"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_ctcss = %q", got)
+	}
+	if got := c.send("y"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_ant = %q", got)
+	}
+	if got := c.send("\x88"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_powerstat = %q", got)
+	}
+	if got := c.send("e"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_mem = %q", got)
+	}
+
+	// unsupported -> ENIMPL (-4).
+	for _, line := range []string{"B 1", "\x93", "\x8a", "2 1.0 145000000 USB"} {
+		if got := c.send(line); len(got) != 1 || got[0] != "RPRT -4" {
+			t.Fatalf("unsupported %q = %q, want [RPRT -4]", line, got)
+		}
+	}
+
+	// spot-check the stub actually received a few of the set calls (the ones
+	// whose stub methods record).
+	if !stub.calledAny("SetSplitVFO", "SetTS", "SetTrn", "SetDCS") {
+		t.Fatalf("stub did not record expected set calls; got %v", stub.calls)
 	}
 }
 

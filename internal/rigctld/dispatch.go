@@ -78,12 +78,147 @@ var table = map[string]tableEntry{
 	"\x8b":      {key: "dcd", get: true, h: hGetDCD},
 	"get_dcd":   {key: "dcd", get: true, h: hGetDCD},
 
+	// vfo: V / v → SetVFO / GetVFO.
+	"V":        {h: hSetVFO},
+	"v":        {key: "vfo", get: true, h: hGetVFO},
+	"set_vfo":  {h: hSetVFO},
+	"get_vfo":  {key: "vfo", get: true, h: hGetVFO},
+
+	// rit / xit: J/j, Z/z.
+	"J":        {h: hSetRIT},
+	"j":        {key: "rit", get: true, h: hGetRIT},
+	"Z":        {h: hSetXIT},
+	"z":        {key: "xit", get: true, h: hGetXIT},
+	"set_rit":  {h: hSetRIT},
+	"get_rit":  {key: "rit", get: true, h: hGetRIT},
+	"set_xit":  {h: hSetXIT},
+	"get_xit":  {key: "xit", get: true, h: hGetXIT},
+
+	// split family: S/s (vfo), I/i (freq), X/x (mode).
+	"S":        {h: hSetSplitVFO},
+	"s":        {key: "split_vfo", get: true, h: hGetSplitVFO},
+	"I":        {h: hSetSplitFreq},
+	"i":        {key: "split_freq", get: true, h: hGetSplitFreq},
+	"X":        {h: hSetSplitMode},
+	"x":        {key: "split_mode", get: true, h: hGetSplitMode},
+	"set_split_vfo":     {h: hSetSplitVFO},
+	"get_split_vfo":     {key: "split_vfo", get: true, h: hGetSplitVFO},
+	"set_split_freq":    {h: hSetSplitFreq},
+	"get_split_freq":    {key: "split_freq", get: true, h: hGetSplitFreq},
+	"set_split_mode":    {h: hSetSplitMode},
+	"get_split_mode":    {key: "split_mode", get: true, h: hGetSplitMode},
+
+	// transceive: A/a.
+	"A":        {h: hSetTrn},
+	"a":        {key: "trn", get: true, h: hGetTrn},
+	"set_trn":  {h: hSetTrn},
+	"get_trn":  {key: "trn", get: true, h: hGetTrn},
+
+	// tuning step: N/n.
+	"N":        {h: hSetTS},
+	"n":        {key: "ts", get: true, h: hGetTS},
+	"set_ts":   {h: hSetTS},
+	"get_ts":   {key: "ts", get: true, h: hGetTS},
+
+	// level / func: L/l, U/u.
+	"L":        {h: hSetLevel},
+	"l":        {key: "level", get: true, h: hGetLevel},
+	"U":        {h: hSetFunc},
+	"u":        {key: "func", get: true, h: hGetFunc},
+	"set_level": {h: hSetLevel},
+	"get_level": {key: "level", get: true, h: hGetLevel},
+	"set_func":  {h: hSetFunc},
+	"get_func":  {key: "func", get: true, h: hGetFunc},
+
+	// vfo_op / scan: G/g.
+	"G":        {h: hVFOOp},
+	"vfo_op":   {h: hVFOOp},
+	"g":        {h: hScan},
+	"scan":     {h: hScan},
+
+	// rptr shift/offs: R/r, O/o.
+	"R":        {h: hSetRptrShift},
+	"r":        {key: "rptr_shift", get: true, h: hGetRptrShift},
+	"O":        {h: hSetRptrOffs},
+	"o":        {key: "rptr_offs", get: true, h: hGetRptrOffs},
+	"set_rptr_shift": {h: hSetRptrShift},
+	"get_rptr_shift": {key: "rptr_shift", get: true, h: hGetRptrShift},
+	"set_rptr_offs":  {h: hSetRptrOffs},
+	"get_rptr_offs":  {key: "rptr_offs", get: true, h: hGetRptrOffs},
+
+	// ctcss / dcs sql: C/c, 0x90/0x91, 0x92/0x93.
+	"C":        {h: hSetCTCSS},
+	"c":        {key: "ctcss", get: true, h: hGetCTCSS},
+	"set_ctcss_tone": {h: hSetCTCSS},
+	"get_ctcss_tone": {key: "ctcss", get: true, h: hGetCTCSS},
+	"\x90":      {h: hSetCTCSSSQL},
+	"set_ctcss_sql":  {h: hSetCTCSSSQL},
+	"\x91":      {key: "ctcss_sql", get: true, h: hGetCTCSSSQL},
+	"get_ctcss_sql":  {key: "ctcss_sql", get: true, h: hGetCTCSSSQL},
+	"\x92":      {h: hSetDCSSQL},
+	"set_dcs_sql":    {h: hSetDCSSQL},
+	"\x93":      {key: "dcs_sql", get: true, h: hGetDCSSQL},
+	"get_dcs_sql":    {key: "dcs_sql", get: true, h: hGetDCSSQL},
+
+	// memory: E/e.
+	"E":        {h: hSetMemCmd},
+	"e":        {key: "mem", get: true, h: hGetMemCmd},
+	"set_mem":  {h: hSetMemCmd},
+	"get_mem":  {key: "mem", get: true, h: hGetMemCmd},
+
+	// channel / bank: H/h, B.
+	"H":        {h: hSetChannel},
+	"set_channel": {h: hSetChannel},
+	"h":        {key: "channel", get: true, h: hGetChannel},
+	"get_channel": {key: "channel", get: true, h: hGetChannel},
+	"B":        {h: hSetBank},
+	"set_bank": {h: hSetBank},
+
+	// antenna: Y/y.
+	"Y":        {h: hSetAnt},
+	"y":        {key: "ant", get: true, h: hGetAnt},
+	"set_ant":  {h: hSetAnt},
+	"get_ant":  {key: "ant", get: true, h: hGetAnt},
+
+	// powerstat / dtmf / morse / info: 0x87/0x88, 0x89/0x8a, b/0xbb/0xbc, _.
+	"\x87":      {h: hSetPowerstat},
+	"set_powerstat": {h: hSetPowerstat},
+	"\x88":      {key: "powerstat", get: true, h: hGetPowerstat},
+	"get_powerstat": {key: "powerstat", get: true, h: hGetPowerstat},
+	"\x89":      {h: hSendDTMF},
+	"send_dtmf": {h: hSendDTMF},
+	"\x8a":      {key: "dtmf_rx", get: true, h: hRecvDTMF},
+	"recv_dtmf": {key: "dtmf_rx", get: true, h: hRecvDTMF},
+	"b":        {h: hSendMorse},
+	"send_morse": {h: hSendMorse},
+	"\xbb":      {h: hStopMorse},
+	"stop_morse": {h: hStopMorse},
+	"\xbc":      {h: hWaitMorse},
+	"wait_morse": {h: hWaitMorse},
+	"_":        {key: "info", get: true, h: hGetInfo},
+	"get_info": {key: "info", get: true, h: hGetInfo},
+
+	// reset: *.
+	"*":        {h: hResetCmd},
+	"reset":    {h: hResetCmd},
+
+	// power conversion helpers (ENIMPL on IC-910).
+	"2":        {key: "power_mW", get: true, h: hPower2mW},
+	"power2mW": {key: "power_mW", get: true, h: hPower2mW},
+	"4":        {key: "power", get: true, h: hMW2power},
+	"mW2power": {key: "power", get: true, h: hMW2power},
+
 	// Handshake / info ops (daemon-only additions, PLAN.md §1.5).
 	"chk_vfo":        {exempt: true, h: hChkVFO},
+	"\xf0":           {exempt: true, h: hChkVFO},
 	"dump_state":     {exempt: true, h: hDumpState},
+	"\x8f":           {exempt: true, h: hDumpState},
 	"dump_caps":      {h: hDumpCaps},
+	"1":              {key: "caps", get: true, h: hDumpCaps},
 	"hamlib_version": {h: hHamlibVersion},
+	"\xa8":           {h: hHamlibVersion},
 	"client_version": {h: hClientVersion},
+	"\xa5":           {h: hClientVersion},
 }
 
 // vfoAndArgs splits a leading VFO-mode token off the arg list (see
