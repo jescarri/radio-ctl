@@ -141,6 +141,18 @@ func (s *stubRig) SetMem(n int) error                    { return nil }
 func (s *stubRig) WriteMem() error                       { return nil }
 func (s *stubRig) Mem2VFO() error                        { return nil }
 func (s *stubRig) ClearMem() error                       { return nil }
+func (s *stubRig) ReadMem(n int) (rig.MemEntry, error)   { return rig.MemEntry{Channel: n}, nil }
+func (s *stubRig) WriteMemEntry(n int, e rig.MemEntry) error {
+	s.record("WriteMemEntry")
+	return nil
+}
+func (s *stubRig) MemoryTable() []rig.MemEntry          { return nil }
+func (s *stubRig) ClearMemChannel(n int, confirm bool) error {
+	if !confirm {
+		return errors.New("confirm required")
+	}
+	return nil
+}
 func (s *stubRig) Scan(op rig.ScanOp) error              { return nil }
 func (s *stubRig) VFOOp(op rig.VFOOp) error              { return nil }
 func (s *stubRig) GetPower() (rig.PowerState, error)     { return 0, nil }
@@ -153,9 +165,19 @@ func (s *stubRig) SetSatMode(on bool) error              { return nil }
 func (s *stubRig) SetSatMem(n int) error                 { return nil }
 func (s *stubRig) ReadSatMem(n int) (rig.SatMem, error)  { return rig.SatMem{}, rig.ErrNotImplemented }
 func (s *stubRig) WriteSatMem(n int, m rig.SatMem) error { return rig.ErrNotImplemented }
+func (s *stubRig) SetSatellitePair(p rig.SatellitePair) error {
+	s.record("SetSatellitePair")
+	return nil
+}
+func (s *stubRig) GetSatellitePair() (rig.SatellitePair, error) { return rig.SatellitePair{}, nil }
 func (s *stubRig) GetBandScope() (bool, error)           { return false, nil }
 func (s *stubRig) SetBandScope(on bool) error            { return nil }
 func (s *stubRig) SetSweepInterval(sec int) error        { return nil }
+func (s *stubRig) GetSweepInterval() (int, error)        { return 0, nil }
+func (s *stubRig) SetVoxDelay(ms int) error              { return nil }
+func (s *stubRig) GetVoxDelay() (int, error)             { return 0, nil }
+func (s *stubRig) SetModeMapQuirk(on bool) error         { return nil }
+func (s *stubRig) GetModeMapQuirk() (bool, error)        { return false, nil }
 
 // Split family + tuning step + transceive (added to rig.Command in T9).
 func (s *stubRig) SetSplitVFO(on bool, v rig.VFO) error  { s.record("SetSplitVFO"); return nil }
