@@ -137,6 +137,13 @@ func (r *Rig) SetSweepInterval(s int) error {
 	return nil
 }
 
+// GetSweepInterval returns the tracked bandscope sweep interval in seconds.
+func (r *Rig) GetSweepInterval() (int, error) {
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	return r.st.sweepIntv, nil
+}
+
 // --- Resync (D8) ---
 
 // Resync performs a full re-read of the rig state and refreshes the authoritative

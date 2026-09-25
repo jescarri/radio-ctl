@@ -44,11 +44,10 @@ type satelliteReq struct {
 	UpMode     string  `json:"up_mode,omitempty"`
 }
 
-// bandscopeReq is the body for POST /api/v1/bandscope.
+// bandscopeReq is the body for POST /api/v1/bandscope (D3).
 type bandscopeReq struct {
-	On         *bool  `json:"on,omitempty"`
-	IntervalMs *int   `json:"interval_ms,omitempty"`
-	CenterHz   *uint64 `json:"center_hz,omitempty"`
+	On        *bool `json:"on,omitempty"`
+	SweepSec  *int  `json:"sweep_sec,omitempty"` // 3, 5, or 10
 }
 
 // meters is the live-meter snapshot (S/SWR/ALC/COMP, D7/D9), read via GetMeter.
@@ -68,11 +67,12 @@ type satelliteState struct {
 	DownMode   string `json:"down_mode"`
 }
 
-// bandscopeState mirrors the current on/off bandscope surface (T13 adds sweep
-// interval + center frequency).
+// bandscopeState is the JSON shape for GET /api/v1/bandscope (D3). The IC-910
+// has a simple spectrum panel, not a true waterfall — Note documents that.
 type bandscopeState struct {
-	On   bool   `json:"on"`
-	Note string `json:"note,omitempty"`
+	On       bool   `json:"on"`
+	SweepSec int    `json:"sweep_sec"`
+	Note     string `json:"note"`
 }
 
 // splitState mirrors rig.Split in JSON.

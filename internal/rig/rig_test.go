@@ -400,3 +400,22 @@ func TestSatellitePairValidation(t *testing.T) {
 		t.Fatal("SetSatellitePair without uplink should be rejected")
 	}
 }
+
+// TestSweepInterval pins D3 bandscope sweep interval: valid 3/5/10 tracked, others rejected.
+func TestSweepInterval(t *testing.T) {
+	r, _ := newTestRig(t)
+	for _, s := range []int{3, 5, 10} {
+		if err := r.SetSweepInterval(s); err != nil {
+			t.Fatalf("SetSweepInterval(%d): %v", s, err)
+		}
+		got, _ := r.GetSweepInterval()
+		if got != s {
+			t.Fatalf("GetSweepInterval = %d, want %d", got, s)
+		}
+	}
+	for _, bad := range []int{0, 1, 2, 7, 60} {
+		if err := r.SetSweepInterval(bad); err == nil {
+			t.Fatalf("SetSweepInterval(%d) should be rejected", bad)
+		}
+	}
+}

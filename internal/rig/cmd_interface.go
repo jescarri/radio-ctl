@@ -105,6 +105,7 @@ type Command interface {
 	SetBandScope(on bool) error
 	GetBandScope() (bool, error)
 	SetSweepInterval(s int) error
+	GetSweepInterval() (int, error)
 }
 
 // Stateful extends Command with the state-engine operations that are not part of

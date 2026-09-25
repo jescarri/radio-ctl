@@ -282,13 +282,16 @@ func (s *Server) handleSetSatellite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "configured"})
 }
 
+const bandscopeNote = "IC-910 has a simple spectrum panel, not a true waterfall (D3)."
+
 func (s *Server) handleGetBandscope(w http.ResponseWriter, _ *http.Request) {
 	on, err := s.cmd.GetBandScope()
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, bandscopeState{On: on})
+	sweep, _ := s.cmd.GetSweepInterval()
+	writeJSON(w, http.StatusOK, bandscopeState{On: on, SweepSec: sweep, Note: bandscopeNote})
 }
 
 func (s *Server) handleSetBandscope(w http.ResponseWriter, r *http.Request) {
@@ -297,11 +300,18 @@ func (s *Server) handleSetBandscope(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: on is required"})
 		return
 	}
+	if req.SweepSec != nil {
+		if err := s.cmd.SetSweepInterval(*req.SweepSec); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 	if err := s.cmd.SetBandScope(*req.On); err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, bandscopeState{On: *req.On})
+	sweep, _ := s.cmd.GetSweepInterval()
+	writeJSON(w, http.StatusOK, bandscopeState{On: *req.On, SweepSec: sweep, Note: bandscopeNote})
 }
 
 // --- small token↔enum helpers (local to the API layer) ---

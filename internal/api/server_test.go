@@ -130,13 +130,19 @@ func TestAPIMetersAndBandscope(t *testing.T) {
 		}
 	}
 
-	code, body = do(t, http.MethodPost, ts.URL+"/api/v1/bandscope", map[string]any{"on": true})
+	code, body = do(t, http.MethodPost, ts.URL+"/api/v1/bandscope", map[string]any{"on": true, "sweep_sec": 5})
 	if code != http.StatusOK || body["on"] != true {
 		t.Fatalf("set_bandscope = %d %v", code, body)
+	}
+	if body["sweep_sec"] != float64(5) {
+		t.Fatalf("set_bandscope sweep_sec = %v, want 5", body["sweep_sec"])
 	}
 	code, body = do(t, http.MethodGet, ts.URL+"/api/v1/bandscope", nil)
 	if code != http.StatusOK || body["on"] != true {
 		t.Fatalf("get_bandscope = %d %v", code, body)
+	}
+	if _, ok := body["note"]; !ok {
+		t.Fatalf("bandscope should include the no-waterfall note: %v", body)
 	}
 }
 
