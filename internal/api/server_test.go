@@ -266,3 +266,56 @@ func TestMeterPollingStreamsWS(t *testing.T) {
 		t.Fatal("no meter event streamed to WS within timeout")
 	}
 }
+
+// TestAPIMemoryManager pins the D4/D10 memory endpoints: list, import, and
+// confirmed clear (unconfirmed clear is rejected).
+func TestAPIMemoryManager(t *testing.T) {
+	ts, _ := newTestServer(t, rig.PTTAllow)
+
+	// Import two channels.
+	importBody := `[{"channel":3,"freq_hz":145230000,"mode":"USB"},{"channel":7,"freq_hz":435175000,"mode":"FM"}]`
+	code, body := doRaw(t, http.MethodPost, ts.URL+"/api/v1/memory", importBody)
+	if code != http.StatusOK {
+		t.Fatalf("import = %d %v", code, body)
+	}
+
+	// List them back.
+	code, body = do(t, http.MethodGet, ts.URL+"/api/v1/memory", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list = %d %v", code, body)
+	}
+	chans, ok := body["channels"].([]any)
+	if !ok || len(chans) == 0 {
+		t.Fatalf("memory list should have channels: %v", body)
+	}
+
+	// Unconfirmed clear is rejected.
+	code, body = do(t, http.MethodDelete, ts.URL+"/api/v1/memory?channel=3", nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("unconfirmed clear = %d, want 400: %v", code, body)
+	}
+
+	// Confirmed clear succeeds.
+	code, body = do(t, http.MethodDelete, ts.URL+"/api/v1/memory?channel=3&confirm=true", nil)
+	if code != http.StatusOK {
+		t.Fatalf("confirmed clear = %d %v", code, body)
+	}
+}
+
+// doRaw is like do but sends a raw string body.
+func doRaw(t *testing.T, method, url, rawBody string) (int, map[string]any) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, strings.NewReader(rawBody))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}

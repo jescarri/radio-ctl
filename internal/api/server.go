@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -67,6 +68,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/satellite", s.handleSetSatellite)
 	m.HandleFunc("GET /api/v1/bandscope", s.handleGetBandscope)
 	m.HandleFunc("POST /api/v1/bandscope", s.handleSetBandscope)
+	m.HandleFunc("GET /api/v1/memory", s.handleGetMemory)
+	m.HandleFunc("POST /api/v1/memory", s.handleImportMemory)
+	m.HandleFunc("DELETE /api/v1/memory", s.handleClearMemory)
 	m.HandleFunc("/ws", s.hub.handleWS)
 }
 
@@ -366,6 +370,72 @@ func (s *Server) handleSetBandscope(w http.ResponseWriter, r *http.Request) {
 	}
 	sweep, _ := s.cmd.GetSweepInterval()
 	writeJSON(w, http.StatusOK, bandscopeState{On: *req.On, SweepSec: sweep, Note: bandscopeNote})
+}
+
+// --- memory manager (T15, D4/D10) ---
+
+// memEntryAPI is the JSON shape for memory records: mode as a name string.
+type memEntryAPI struct {
+	Channel int    `json:"channel"`
+	FreqHz  uint64 `json:"freq_hz"`
+	Mode    string `json:"mode,omitempty"` // "LSB"|"USB"|"CW"|"FM"
+	Blank   bool   `json:"blank"`
+}
+
+func toMemAPI(e rig.MemEntry) memEntryAPI {
+	return memEntryAPI{Channel: e.Channel, FreqHz: e.Freq, Mode: modeName(e.Mode), Blank: e.Blank}
+}
+
+func (s *Server) handleGetMemory(w http.ResponseWriter, _ *http.Request) {
+	table := s.cmd.MemoryTable()
+	out := make([]memEntryAPI, 0, len(table))
+	for _, e := range table {
+		out = append(out, toMemAPI(e))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channels": out})
+}
+
+func (s *Server) handleImportMemory(w http.ResponseWriter, r *http.Request) {
+	var in []memEntryAPI
+	if err := decodeBody(r, &in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: expected a JSON array of memory entries"})
+		return
+	}
+	for _, e := range in {
+		entry := rig.MemEntry{Channel: e.Channel, Freq: e.FreqHz, Blank: e.Blank}
+		if e.Mode != "" {
+			m, ok := modeByName(e.Mode)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown mode " + e.Mode})
+				return
+			}
+			entry.Mode = m
+		}
+		if err := s.cmd.WriteMemEntry(e.Channel, entry); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"imported": len(in)})
+}
+
+func (s *Server) handleClearMemory(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	n, perr := strconv.Atoi(q.Get("channel"))
+	if perr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "channel is required"})
+		return
+	}
+	confirm := q.Get("confirm") == "true"
+	if err := s.cmd.ClearMemChannel(n, confirm); err != nil {
+		if !confirm {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "confirmation required (channel will be erased)"})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": n})
 }
 
 // --- small token↔enum helpers (local to the API layer) ---

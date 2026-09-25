@@ -51,6 +51,7 @@ type state struct {
 	rptrOffs  int // Hz.
 
 	memCh     int
+	memTable  map[int]MemEntry // tracked memory channels (D4/D10).
 	satMode   bool
 	satPair   SatellitePair
 	bandScope bool
@@ -66,6 +67,7 @@ func newState() *state {
 		power:     PwrOn,
 		funcs:     map[Func]bool{},
 		levels:    map[Level]int{},
+		memTable:  map[int]MemEntry{},
 	}
 }
 

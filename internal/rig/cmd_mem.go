@@ -3,6 +3,7 @@ package rig
 import (
 	"errors"
 	"fmt"
+	"sort"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 )
@@ -59,6 +60,102 @@ func (r *Rig) ClearMem() error {
 	if !ack || err != nil {
 		return rigErr("clear_mem", ack, err)
 	}
+	return nil
+}
+
+// ReadMem reads a memory channel's contents (freq + mode) and tracks it in the
+// authoritative cache. It selects the channel, then reads its frequency/mode —
+// the IC-910H's per-channel storage model (D4). A blank/empty channel reports
+// Blank=true.
+func (r *Rig) ReadMem(n int) (MemEntry, error) {
+	if n < r.caps.MemChannelsMin || n > r.caps.CallChannel {
+		return MemEntry{}, fmt.Errorf("rig: memory channel %d out of range", n)
+	}
+	if err := r.SetMem(n); err != nil {
+		return MemEntry{}, err
+	}
+	e := MemEntry{Channel: n}
+	vfo := r.activeVFO()
+	f, ferr := r.GetFreq(vfo)
+	if ferr != nil {
+		return MemEntry{}, rigErr("read_mem", false, ferr)
+	}
+	e.Freq = f
+	if m, _, err := r.GetMode(vfo); err == nil {
+		e.Mode = m
+	}
+	if e.Freq == 0 {
+		e.Blank = true // no frequency stored: empty channel.
+	}
+	r.st.mu.Lock()
+	r.st.memTable[n] = e
+	r.st.mu.Unlock()
+	return e, nil
+}
+
+// WriteMemEntry writes a frequency + mode into memory channel n (D4). It sets the
+// VFO to the entry's contents, selects the channel, and commits.
+func (r *Rig) WriteMemEntry(n int, e MemEntry) error {
+	if n < r.caps.MemChannelsMin || n > r.caps.CallChannel {
+		return fmt.Errorf("rig: memory channel %d out of range", n)
+	}
+	if e.Blank {
+		return r.ClearMemChannel(n, true)
+	}
+	vfo := r.activeVFO()
+	if err := r.SetMode(vfo, e.Mode, 2); err != nil {
+		return err
+	}
+	if err := r.SetFreq(vfo, e.Freq); err != nil {
+		return err
+	}
+	if err := r.SetMem(n); err != nil {
+		return err
+	}
+	if err := r.WriteMem(); err != nil {
+		return err
+	}
+	e.Channel = n
+	r.st.mu.Lock()
+	r.st.memTable[n] = e
+	r.st.mu.Unlock()
+	r.bus.Publish(StateChanged("mem", 0))
+	return nil
+}
+
+// MemoryTable returns the tracked memory channels in channel order (D4). This is
+// the read model for JSON export and structured reads.
+func (r *Rig) MemoryTable() []MemEntry {
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	out := make([]MemEntry, 0, len(r.st.memTable))
+	for _, e := range r.st.memTable {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Channel < out[j].Channel })
+	return out
+}
+
+// ClearMemChannel clears memory channel n (D10). It requires an explicit confirm
+// flag so a UI can gate the destructive action; when confirmed it issues the
+// CI-V clear and marks the channel blank in the cache.
+func (r *Rig) ClearMemChannel(n int, confirm bool) error {
+	if !confirm {
+		return errors.New("rig: clear_mem requires explicit confirmation")
+	}
+	if n < r.caps.MemChannelsMin || n > r.caps.CallChannel {
+		return fmt.Errorf("rig: memory channel %d out of range", n)
+	}
+	if err := r.SetMem(n); err != nil {
+		return err
+	}
+	if err := r.ClearMem(); err != nil {
+		return err
+	}
+	r.st.mu.Lock()
+	r.st.memTable[n] = MemEntry{Channel: n, Blank: true}
+	r.st.mu.Unlock()
+	r.bus.Publish(StateChanged("mem", 0))
 	return nil
 }
 

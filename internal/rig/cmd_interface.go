@@ -82,6 +82,10 @@ type Command interface {
 	WriteMem() error
 	Mem2VFO() error
 	ClearMem() error
+	ReadMem(n int) (MemEntry, error)
+	WriteMemEntry(n int, e MemEntry) error
+	MemoryTable() []MemEntry
+	ClearMemChannel(n int, confirm bool) error
 
 	// Scan / VFO ops / power.
 	Scan(op ScanOp) error

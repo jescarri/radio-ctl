@@ -419,3 +419,61 @@ func TestSweepInterval(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryManager pins D4/D10: write a channel, read it back, list the table,
+// and clear with confirmation.
+func TestMemoryManager(t *testing.T) {
+	r, _ := newTestRig(t)
+
+	// Write a memory entry.
+	entry := MemEntry{Channel: 5, Freq: 145_230_000, Mode: civ.ModeUSB}
+	if err := r.WriteMemEntry(5, entry); err != nil {
+		t.Fatalf("WriteMemEntry: %v", err)
+	}
+
+	// Read it back.
+	got, err := r.ReadMem(5)
+	if err != nil {
+		t.Fatalf("ReadMem: %v", err)
+	}
+	if got.Channel != 5 || got.Freq != entry.Freq {
+		t.Fatalf("ReadMem = %+v, want channel 5 freq %d", got, entry.Freq)
+	}
+
+	// Table includes the entry.
+	table := r.MemoryTable()
+	found := false
+	for _, e := range table {
+		if e.Channel == 5 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("MemoryTable missing channel 5: %+v", table)
+	}
+
+	// Clear requires confirmation.
+	if err := r.ClearMemChannel(5, false); err == nil {
+		t.Fatal("ClearMemChannel without confirm should be rejected")
+	}
+	if err := r.ClearMemChannel(5, true); err != nil {
+		t.Fatalf("ClearMemChannel with confirm: %v", err)
+	}
+	// After clear, the channel is blank in the table.
+	for _, e := range r.MemoryTable() {
+		if e.Channel == 5 && !e.Blank {
+			t.Fatal("channel 5 should be blank after clear")
+		}
+	}
+}
+
+// TestMemoryRangeRejectsOutOfRange pins D4 channel bounds.
+func TestMemoryRangeRejectsOutOfRange(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.WriteMemEntry(9999, MemEntry{Freq: 145000000}); err == nil {
+		t.Fatal("WriteMemEntry out-of-range channel should be rejected")
+	}
+	if _, err := r.ReadMem(-1); err == nil {
+		t.Fatal("ReadMem negative channel should be rejected")
+	}
+}

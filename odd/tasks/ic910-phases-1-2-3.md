@@ -77,7 +77,7 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
 - [x] T12 Satellite suite (D2): SATMODE on/off, sat-mem select + read/write (10), uplink/downlink pairing.
 - [x] T13 Bandscope panel (D3): ON/OFF + sweep interval (3/5/10 s); "no real waterfall" note.
 - [x] T14 Live meters (D7, D9): S/SWR/ALC/COMP polling (`C_RD_SQSM 0x15h` subs) into WS stream.
-- [ ] T15 Memory manager (D4, D10): per-band channel tables (99 + 6 edges + call), blank-channel
+- [x] T15 Memory manager (D4, D10): per-band channel tables (99 + 6 edges + call), blank-channel
       handling, JSON import/export of structured records; memory clear with confirmation.
 - [ ] T16 Extended menu parity: AGC/APF/NOTCH/dial-lock/VOX gain+delay/anti-VOX/backlight/sleep/
       contrast/brightness via `C_CTL_MEM`; RTTY exposure w/ firmware flag (D5); DCS probe (D6).

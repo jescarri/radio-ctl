@@ -239,6 +239,16 @@ type SatMem struct {
 	Mode civ.Mode // Operating mode.
 }
 
+// MemEntry is one tracked memory channel (D4/D10): a frequency + mode, or a
+// blank/empty channel. The IC-910 stores these per channel; we mirror them in
+// the authoritative cache for JSON import/export and structured reads.
+type MemEntry struct {
+	Channel int      `json:"channel"`
+	Freq    uint64   `json:"freq_hz"`
+	Mode    civ.Mode `json:"mode,omitempty"`
+	Blank   bool     `json:"blank"` // true when the channel is empty/unused.
+}
+
 // SatellitePair is the uplink/downlink pairing for satellite operation (D2).
 // Convention: downlink = the frequency you receive (satellite transmit),
 // mapped to VFO A; uplink = the frequency you transmit, mapped to VFO B.
