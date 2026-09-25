@@ -1,0 +1,244 @@
+package rigctld
+
+import (
+	"strconv"
+
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
+)
+
+// dispatcher carries the per-line context a handler needs: the server (for
+// the shared Command surface and caps) and the parsed line.
+type dispatcher struct {
+	srv *Server
+	p   parsedLine
+}
+
+// result is a handler's outcome. Exactly one of raw / records+err applies:
+//   - raw non-empty: write verbatim, no terminator (exempt handshake ops).
+//   - otherwise: records are the get-command value line(s); err drives the
+//     RPRT/OK-ERR terminator via errCode.
+type result struct {
+	raw     string
+	records []string
+	err     error
+}
+
+// tableEntry binds a command token (short or long form) to its handler.
+type tableEntry struct {
+	key    string // ERP record key (e.g. "freq"); "" for set/exempt commands
+	get    bool   // true when the command emits value line(s) before RPRT
+	exempt bool   // true for handshake ops exempt from RPRT/ERP/password
+	h      func(d *dispatcher) result
+}
+
+// table is the rigctld command dispatch table. T7 wires the engine-proving
+// subset; the full §1.5 command table and dump_state/dump_caps handshakes
+// slot in here in follow-up tasks without changing the engine.
+var table = map[string]tableEntry{
+	// freq: f / F <hz> → GetFreq / SetFreq.
+	"f":        {key: "freq", get: true, h: hGetFreq},
+	"F":        {h: hSetFreq},
+	"get_freq": {key: "freq", get: true, h: hGetFreq},
+	"set_freq": {h: hSetFreq},
+
+	// mode: m / M <mode> [pb] → GetMode / SetMode.
+	"m":        {key: "mode", get: true, h: hGetMode},
+	"M":        {h: hSetMode},
+	"get_mode": {key: "mode", get: true, h: hGetMode},
+	"set_mode": {h: hSetMode},
+
+	// ptt: p / P 0|1 → GetPTT / SetPTT (SetPTT is PTTPolicy-gated upstream
+	// of this surface — the server never bypasses the gate).
+	"p":       {key: "ptt", get: true, h: hGetPTT},
+	"P":       {h: hSetPTT},
+	"get_ptt": {key: "ptt", get: true, h: hGetPTT},
+	"set_ptt": {h: hSetPTT},
+
+	// dcd: d → GetDCD.
+	"d":       {key: "dcd", get: true, h: hGetDCD},
+	"get_dcd": {key: "dcd", get: true, h: hGetDCD},
+
+	// Handshake / info ops (daemon-only additions, PLAN.md §1.5).
+	"chk_vfo":        {exempt: true, h: hChkVFO},
+	"hamlib_version": {h: hHamlibVersion},
+	"client_version": {h: hClientVersion},
+}
+
+// vfoAndArgs splits a leading VFO-mode token off the arg list (see
+// splitVfoToken for the protocol rationale).
+func (d *dispatcher) vfoAndArgs() (rig.VFO, []string) {
+	return splitVfoToken(d.p.args)
+}
+
+// hGetFreq: `f [vfo]` → value line with integer Hz (PLAN.md §1.5: "integer
+// Hz on get").
+func hGetFreq(d *dispatcher) result {
+	vfo, _ := d.vfoAndArgs()
+	hz, err := d.srv.cmd.GetFreq(vfo)
+	if err != nil {
+		return result{err: err}
+	}
+	return result{records: []string{strconv.FormatUint(hz, 10)}}
+}
+
+// hSetFreq: `F [vfo] <hz>` — VFO token after the command when present
+// (PLAN.md §1.5), then exactly one decimal-Hz frequency arg.
+func hSetFreq(d *dispatcher) result {
+	vfo, args := splitVfoToken(d.p.args)
+	if len(args) != 1 {
+		return result{err: errInvalidArg("set_freq")}
+	}
+	hz, perr := strconv.ParseUint(args[0], 10, 64)
+	if perr != nil {
+		return result{err: errInvalidArg("set_freq")}
+	}
+	return result{err: d.srv.cmd.SetFreq(vfo, hz)}
+}
+
+// modeToken maps the case-sensitive Hamlib mode strings (PLAN.md §1.5) to
+// CI-V mode bytes. Validation against rig.Caps() happens in hSetMode.
+var modeToken = map[string]civ.Mode{
+	"LSB": civ.ModeLSB,
+	"USB": civ.ModeUSB,
+	"CW":  civ.ModeCW,
+	"FM":  civ.ModeFM,
+}
+
+// hGetMode: `m [vfo]` → value line `<MODE> <passband>` (Hamlib get_mode
+// shape; passband -1 when the rig reports none).
+func hGetMode(d *dispatcher) result {
+	vfo, _ := d.vfoAndArgs()
+	m, pb, err := d.srv.cmd.GetMode(vfo)
+	if err != nil {
+		return result{err: err}
+	}
+	return result{records: []string{m.String() + " " + strconv.Itoa(pb)}}
+}
+
+// hSetMode: `M [vfo] <mode> [pb]` — VFO-mode daemons insert the VFO token
+// after the command (PLAN.md §1.5). Mode token is a case-sensitive Hamlib
+// string; passband -1 means "do not change". The mode must be in
+// rig.Caps().Modes or the command fails EINVAL before touching the wire.
+func hSetMode(d *dispatcher) result {
+	args := d.p.args
+	vfo, args := splitVfoToken(args)
+	if len(args) == 0 {
+		return result{err: errInvalidArg("set_mode")}
+	}
+	m, ok := modeToken[args[0]]
+	if !ok {
+		return result{err: errInvalidArg("set_mode")}
+	}
+	if !capsHasMode(d.srv.st.Caps(), m) {
+		return result{err: errInvalidArg("set_mode")}
+	}
+	pb := civ.PassbandOmit // -1: no change
+	if len(args) > 1 {
+		v, aerr := strconv.Atoi(args[1])
+		if aerr != nil || v < -1 {
+			return result{err: errInvalidArg("set_mode")}
+		}
+		pb = v
+	}
+	if len(args) > 2 {
+		return result{err: errInvalidArg("set_mode")}
+	}
+	return result{err: d.srv.cmd.SetMode(vfo, m, pb)}
+}
+
+// splitVfoToken peels a leading VFO-mode token (A / B / MAIN / SUB) off the
+// arg list. Without one the command targets the main operating bank —
+// protocol choice: upstream VFO-mode daemons insert the VFO token after the
+// command; IC-910's active bank is MAIN (rig.VFOMain).
+func splitVfoToken(args []string) (rig.VFO, []string) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "A":
+			return rig.VFOA, args[1:]
+		case "B":
+			return rig.VFOMB, args[1:]
+		case "MAIN":
+			return rig.VFOMain, args[1:]
+		case "SUB":
+			return rig.VFOSub, args[1:]
+		}
+	}
+	return rig.VFOMain, args
+}
+
+// hGetPTT: `p` → value line 0|1.
+func hGetPTT(d *dispatcher) result {
+	on, err := d.srv.cmd.GetPTT()
+	if err != nil {
+		return result{err: err}
+	}
+	return result{records: []string{boolStr(on)}}
+}
+
+// hSetPTT: `P 0|1`. Routed through rig.Command.SetPTT so the PTTPolicy gate
+// applies (hard constraint); a blocked decision surfaces as RPRT -9.
+func hSetPTT(d *dispatcher) result {
+	if len(d.p.args) != 1 {
+		return result{err: errInvalidArg("set_ptt")}
+	}
+	switch d.p.args[0] {
+	case "0":
+		return result{err: d.srv.cmd.SetPTT(false)}
+	case "1":
+		return result{err: d.srv.cmd.SetPTT(true)}
+	default:
+		return result{err: errInvalidArg("set_ptt")}
+	}
+}
+
+// hGetDCD: `d` → value line 0|1 (squelch condition, poll-only per PLAN.md §1.5).
+func hGetDCD(d *dispatcher) result {
+	on, err := d.srv.cmd.GetDCD()
+	if err != nil {
+		return result{err: err}
+	}
+	return result{records: []string{boolStr(on)}}
+}
+
+// hChkVFO: `\chk_vfo` → bare `0` (VFO-mode daemon), exempt from RPRT/ERP/
+// password — the first handshake step clients send (PLAN.md §1.5).
+func hChkVFO(*dispatcher) result {
+	return result{raw: "0\n"}
+}
+
+// hHamlibVersion: `\hamlib_version` → protocol version string + RPRT 0.
+func hHamlibVersion(*dispatcher) result {
+	return result{records: []string{"5.0.3 (radio-ctl rigctld engine)"}}
+}
+
+// hClientVersion: `\client_version` → client protocol version + RPRT 0.
+func hClientVersion(*dispatcher) result {
+	return result{records: []string{"1"}}
+}
+
+// capsHasMode reports whether m is declared in the rig's capability set
+// (rig.Caps().Modes) — mode token validation per PLAN.md §1.5.
+func capsHasMode(caps rig.Caps, m civ.Mode) bool {
+	for _, v := range caps.Modes {
+		if v == m {
+			return true
+		}
+	}
+	return false
+}
+
+// errInvalidArg is the parse/arg-level EINVAL (Hamlib code 1). It carries a
+// message for stderr logging; errCode maps it to RIG_EINVAL by default.
+type errInvalidArg string
+
+func (e errInvalidArg) Error() string {
+	return "rigctld: " + string(e) + ": invalid argument"
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
