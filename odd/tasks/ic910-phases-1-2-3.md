@@ -51,7 +51,7 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
 - [x] T5 `internal/api`: HTTP handlers for full command table (freq/mode/vfo, PTT/DCD,
       split/duplex, levels, funcs, CTCSS/repeater, memory select/write/read/clear, scan,
       VFO ops, tuning step, attenuator, antenna, power, DTMF, Morse) + WS hub. Tests.
-- [ ] T6 `cmd/rigctl-golang`: CLI speaking rigctl grammar (upper=set/lower=get), doubles
+- [x] T6 `cmd/rigctl-golang`: CLI speaking rigctl grammar (upper=set/lower=get), doubles
       as conformance harness; can also speak wire protocol against a daemon. Tests.
 
 ### Phase 2 — rigctld wire protocol (D11)

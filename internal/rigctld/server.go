@@ -59,6 +59,11 @@ func (s *Server) Listen() error {
 	return s.serve(ln)
 }
 
+// Serve runs the accept loop on an existing listener and blocks until Close.
+// It is exported so external callers (cmd/rigctrld, cross-package tests) can
+// bind a pre-resolved listener; production may also use Listen().
+func (s *Server) Serve(ln net.Listener) error { return s.serve(ln) }
+
 // serve runs the accept loop on an existing listener. Tests use it with a
 // pre-bound 127.0.0.1:0 listener; production paths go through Listen. It
 // registers the listener so Close always stops the loop, regardless of how
