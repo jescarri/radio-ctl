@@ -53,16 +53,30 @@ var table = map[string]tableEntry{
 	"get_mode": {key: "mode", get: true, h: hGetMode},
 	"set_mode": {h: hSetMode},
 
-	// ptt: p / P 0|1 → GetPTT / SetPTT (SetPTT is PTTPolicy-gated upstream
-	// of this surface — the server never bypasses the gate).
-	"p":       {key: "ptt", get: true, h: hGetPTT},
-	"P":       {h: hSetPTT},
+	// ptt: T / t 0|1 → SetPTT / GetPTT. (rigctl_parse.c: 'T'=set_ptt,
+	// 't'=get_ptt.) SetPTT is PTTPolicy-gated upstream of this surface — the
+	// server never bypasses the gate.
+	"t":       {key: "ptt", get: true, h: hGetPTT},
+	"T":       {h: hSetPTT},
 	"get_ptt": {key: "ptt", get: true, h: hGetPTT},
 	"set_ptt": {h: hSetPTT},
 
-	// dcd: d → GetDCD.
-	"d":       {key: "dcd", get: true, h: hGetDCD},
-	"get_dcd": {key: "dcd", get: true, h: hGetDCD},
+	// parm: P / p → set_parm/get_parm. IC-910 declares no parms (has_*_parm=0),
+	// so these return ENIMPL (-4) — the same answer upstream gives such a rig.
+	"p":       {h: hNotImplemented},
+	"P":       {h: hNotImplemented},
+	"get_parm": {h: hNotImplemented},
+	"set_parm": {h: hNotImplemented},
+
+	// dcs code: D / d → set_dcs_code/get_dcs_code (rigctl_parse.c 'D'/'d').
+	"D":       {h: hSetDCS},
+	"d":       {key: "dcs", get: true, h: hGetDCS},
+	"set_dcs_code": {h: hSetDCS},
+	"get_dcs_code": {key: "dcs", get: true, h: hGetDCS},
+
+	// dcd: byte 0x8b → GetDCD (rigctl_parse.c 0x8b=get_dcd; poll-only).
+	"\x8b":      {key: "dcd", get: true, h: hGetDCD},
+	"get_dcd":   {key: "dcd", get: true, h: hGetDCD},
 
 	// Handshake / info ops (daemon-only additions, PLAN.md §1.5).
 	"chk_vfo":        {exempt: true, h: hChkVFO},
@@ -208,13 +222,42 @@ func hSetPTT(d *dispatcher) result {
 	}
 }
 
-// hGetDCD: `d` → value line 0|1 (squelch condition, poll-only per PLAN.md §1.5).
+// hGetDCD: byte 0x8b → value line 0|1 (squelch condition, poll-only per
+// PLAN.md §1.5).
 func hGetDCD(d *dispatcher) result {
 	on, err := d.srv.cmd.GetDCD()
 	if err != nil {
 		return result{err: err}
 	}
 	return result{records: []string{boolStr(on)}}
+}
+
+// hSetDCS: `D <code>` → SetDCS (rigctl_parse.c 'D'=set_dcs_code). D6: the code
+// is a DTCS index; the rig layer validates range.
+func hSetDCS(d *dispatcher) result {
+	if len(d.p.args) != 1 {
+		return result{err: errInvalidArg("set_dcs_code")}
+	}
+	code, perr := strconv.Atoi(d.p.args[0])
+	if perr != nil {
+		return result{err: errInvalidArg("set_dcs_code")}
+	}
+	return result{err: d.srv.cmd.SetDCS(code)}
+}
+
+// hGetDCS: `d` → value line with the DTCS code (rigctl_parse.c 'd'=get_dcs_code).
+func hGetDCS(d *dispatcher) result {
+	code, err := d.srv.cmd.GetDCS()
+	if err != nil {
+		return result{err: err}
+	}
+	return result{records: []string{strconv.Itoa(code)}}
+}
+
+// hNotImplemented answers commands the IC-910 does not support with ENIMPL (-4),
+// matching upstream's answer for a rig without the capability (PLAN.md §6).
+func hNotImplemented(*dispatcher) result {
+	return result{err: rig.ErrNotImplemented}
 }
 
 // hChkVFO: `\chk_vfo` → bare `0` (VFO-mode daemon), exempt from RPRT/ERP/

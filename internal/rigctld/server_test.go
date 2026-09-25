@@ -29,6 +29,7 @@ type stubRig struct {
 	setPTT     func(on bool) error
 	getPTTOn   bool
 	dcdOn      bool
+	dcsCode    int
 	mode       civ.Mode
 	passband   int
 }
@@ -111,8 +112,8 @@ func (s *stubRig) GetMeter(m rig.Meter) (int, error)     { return 0, nil }
 func (s *stubRig) GetCTCSS() (float64, error)            { return 0, nil }
 func (s *stubRig) SetCTCSS(tone float64) error           { return nil }
 func (s *stubRig) SetCTCSSSQL(on bool) error             { return nil }
-func (s *stubRig) GetDCS() (int, error)                  { return 0, nil }
-func (s *stubRig) SetDCS(code int) error                 { return nil }
+func (s *stubRig) GetDCS() (int, error)                  { s.record("GetDCS"); return s.dcsCode, nil }
+func (s *stubRig) SetDCS(code int) error                 { s.record("SetDCS"); s.dcsCode = code; return nil }
 func (s *stubRig) SetRptrShift(sh rig.Shift) error       { return nil }
 func (s *stubRig) GetRptrOffs() (int, error)             { return 0, nil }
 func (s *stubRig) SetRptrOffs(hz int) error              { return nil }
@@ -278,7 +279,7 @@ func TestWireSetPTTBlocked(t *testing.T) {
 	c := dial(t, addr)
 	defer c.close()
 
-	got := c.send("P 1")
+	got := c.send("T 1")
 	if len(got) != 1 || got[0] != "RPRT -9" {
 		t.Fatalf("blocked set_ptt = %q, want [RPRT -9]", got)
 	}
@@ -337,7 +338,7 @@ func TestWireLegacyResponses(t *testing.T) {
 		t.Fatalf("legacy get_freq = %q, want [145000000 OK]", got)
 	}
 
-	got = c.send("P 1")
+	got = c.send("T 1")
 	if len(got) != 1 || got[0] != "ERR 9" {
 		t.Fatalf("legacy blocked set_ptt = %q, want [ERR 9]", got)
 	}
@@ -476,14 +477,39 @@ func TestWireGetPTTAndDCD(t *testing.T) {
 	c := dial(t, addr)
 	defer c.close()
 
-	got := c.send("p")
+	got := c.send("t")
 	if len(got) != 2 || got[0] != "1" || got[1] != "RPRT 0" {
 		t.Fatalf("get_ptt = %q, want [1 RPRT 0]", got)
 	}
 
-	got = c.send("d")
+	got = c.send("\x8b")
 	if len(got) != 2 || got[0] != "0" || got[1] != "RPRT 0" {
 		t.Fatalf("get_dcd = %q, want [0 RPRT 0]", got)
+	}
+}
+
+// TestWireParityLetters pins the rigctl short-form letter bindings against the
+// authoritative Hamlib table (rigctl_parse.c): P/p=parm (ENIMPL on IC-910),
+// D/d=dcs_code, T/t=ptt. Guards against the earlier p/P=ptt and d=dcd mistakes.
+func TestWireParityLetters(t *testing.T) {
+	stub := &stubRig{dcsCode: 23}
+	addr, cleanup := startServer(t, stub, Config{})
+	defer cleanup()
+
+	c := dial(t, addr)
+	defer c.close()
+
+	// p/P = get/set_parm -> ENIMPL (-4) on IC-910 (no parms).
+	if got := c.send("p NB 1"); len(got) != 1 || got[0] != "RPRT -4" {
+		t.Fatalf("get_parm = %q, want [RPRT -4]", got)
+	}
+	// d = get_dcs_code -> the code value + RPRT 0.
+	if got := c.send("d"); len(got) != 2 || got[0] != "23" || got[1] != "RPRT 0" {
+		t.Fatalf("get_dcs_code = %q, want [23 RPRT 0]", got)
+	}
+	// D = set_dcs_code -> RPRT 0 (stub accepts).
+	if got := c.send("D 45"); len(got) != 1 || got[0] != "RPRT 0" {
+		t.Fatalf("set_dcs_code = %q, want [RPRT 0]", got)
 	}
 }
 
