@@ -81,7 +81,7 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
       handling, JSON import/export of structured records; memory clear with confirmation.
 - [x] T16 Extended menu parity: AGC/APF/NOTCH/dial-lock/VOX gain+delay/anti-VOX/backlight/sleep/
       contrast/brightness via `C_CTL_MEM`; RTTY exposure w/ firmware flag (D5); DCS probe (D6).
-- [ ] T17 State-engine hardening (D8): optimistic UI, conflict detection on radio-button changes
+- [x] T17 State-engine hardening (D8): optimistic UI, conflict detection on radio-button changes
       mid-session, full re-read resync on WS reconnect.
 
 ## Evidence log

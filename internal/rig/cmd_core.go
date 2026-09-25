@@ -21,16 +21,21 @@ func (r *Rig) GetFreq(vfo VFO) (uint64, error) {
 }
 
 // SetFreq sets the operating frequency for vfo.
+// SetFreq sets the frequency for vfo. It applies the write to the cache
+// optimistically (D8) so UI/WS subscribers reflect it immediately, then rolls
+// back if the rig rejects the frame.
 func (r *Rig) SetFreq(vfo VFO, hz uint64) error {
 	data, err := civ.EncodeFreq(hz)
 	if err != nil {
 		return err
 	}
+	prev := r.freqOf(vfo)
+	r.setFreqCache(vfo, hz) // optimistic
 	ack, _, err := r.send(civ.C_SET_FREQ, civ.SNone, data, false)
 	if !ack || err != nil {
+		r.setFreqCache(vfo, prev) // rollback on NAK/error
 		return rigErr("set_freq", ack, err)
 	}
-	r.setFreqCache(vfo, hz)
 	r.bus.Publish(StateChanged("freq", vfo))
 	return nil
 }
@@ -60,18 +65,21 @@ func (r *Rig) modeQuirk() bool {
 	return r.caps.ModeMapQuirk
 }
 
-// SetMode sets the operating mode (and passband when pb != civ.PassbandOmit).
+// SetMode sets the operating mode (and passband when pb != civ.PassbandOmit),
+// applied optimistically with rollback on rejection (D8).
 func (r *Rig) SetMode(vfo VFO, m civ.Mode, pb int) error {
 	mb := civ.EncodeMode(m, r.modeQuirk())
 	var data []byte
 	if pb != civ.PassbandOmit && pb >= 0 {
 		data = []byte{byte(pb)}
 	}
+	prevM, prevPB := r.modeOf(vfo)
+	r.setModeCache(vfo, m, pb) // optimistic
 	ack, _, err := r.send(civ.C_SET_MODE, int(mb), data, false)
 	if !ack || err != nil {
+		r.setModeCache(vfo, prevM, prevPB) // rollback on NAK/error
 		return rigErr("set_mode", ack, err)
 	}
-	r.setModeCache(vfo, m, pb)
 	r.bus.Publish(StateChanged("mode", vfo))
 	return nil
 }

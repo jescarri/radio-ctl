@@ -216,6 +216,20 @@ func (r *Rig) setModeCache(v VFO, m civ.Mode, pb int) {
 	r.st.mu.Unlock()
 }
 
+// freqOf returns the cached frequency for vfo (0 if unset).
+func (r *Rig) freqOf(v VFO) uint64 {
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	return r.st.freq[v]
+}
+
+// modeOf returns the cached mode/passband for vfo.
+func (r *Rig) modeOf(v VFO) (civ.Mode, int) {
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	return r.st.mode[v], r.st.passbd[v]
+}
+
 // --- wire helper ---
 
 // send performs a single serialized Transceive over the writer queue. Reads and

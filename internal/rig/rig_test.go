@@ -539,3 +539,31 @@ func TestDCSRoundTrip(t *testing.T) {
 		t.Fatal("SetDCS(999) out of range should be rejected")
 	}
 }
+
+// TestOptimisticRollback pins D8: a rejected write rolls the cache back to the
+// previous value instead of leaving the optimistic (rejected) value in place.
+func TestOptimisticRollback(t *testing.T) {
+	fr := transport.NewFakeRig()
+	r, err := New(Config{Transport: fr})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer r.Close()
+
+	// Establish a known baseline.
+	if err := r.SetFreq(VFOMain, 145000000); err != nil {
+		t.Fatalf("baseline SetFreq: %v", err)
+	}
+
+	// Now make the rig NAK frequency writes.
+	fr.NakCommands = map[byte]bool{civ.C_SET_FREQ: true}
+
+	if err := r.SetFreq(VFOMain, 435000000); err == nil {
+		t.Fatal("SetFreq should fail when the rig NAKs")
+	}
+
+	// The cache must have rolled back to the baseline, not the rejected value.
+	if got := r.freqOf(VFOMain); got != 145000000 {
+		t.Fatalf("cache after NAK = %d, want rolled-back 145000000", got)
+	}
+}

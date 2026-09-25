@@ -29,6 +29,10 @@ type FakeRig struct {
 	PTT bool // Keyed (C_CTL_PTT).
 	DCD bool // Data carrier detected (test-injectable).
 
+	// NakCommands, when non-nil, lists CI-V commands FakeRig should NAK — a test
+	// hook for exercising rejection/rollback paths.
+	NakCommands map[byte]bool
+
 	Split byte // Last C_CTL_SPL sub (S_SPL_*).
 
 	// Levels: C_CTL_LVL sub -> value.
@@ -102,6 +106,9 @@ func (r *FakeRig) Transceive(frame []byte, wantData bool) (bool, []byte, error) 
 	cmd, sub, data, ok := parseFrame(r.Addr, frame)
 	if !ok {
 		return false, nil, nil // NAK: malformed or wrong address.
+	}
+	if r.NakCommands != nil && r.NakCommands[cmd] {
+		return false, nil, nil // NAK: test hook
 	}
 
 	r.mu.Lock()
