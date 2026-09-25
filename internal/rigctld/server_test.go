@@ -487,6 +487,109 @@ func TestWireGetPTTAndDCD(t *testing.T) {
 	}
 }
 
+func TestWireDumpStateAfterChkVFO(t *testing.T) {
+	stub := &stubRig{}
+	addr, cleanup := startServer(t, stub, Config{})
+	defer cleanup()
+
+	c := dial(t, addr)
+	defer c.close()
+
+	if got := c.send("\\chk_vfo"); len(got) != 1 || got[0] != "0" {
+		t.Fatalf("chk_vfo = %q, want [0]", got)
+	}
+
+	ds := c.send("\\dump_state")
+	if len(ds) == 0 {
+		t.Fatal("dump_state: no reply lines")
+	}
+	if ds[0] != "1" {
+		t.Fatalf("dump_state first line = %q, want \"1\"", ds[0])
+	}
+	if ds[len(ds)-1] != "done" {
+		t.Fatalf("dump_state last line = %q, want \"done\" (lines=%d)", ds[len(ds)-1], len(ds))
+	}
+	joined := strings.Join(ds, "\n")
+	for _, want := range []string{
+		"3044",
+		"144000000 148000000 0x2e 0 0 0xff 0x0", // RX band 1
+		"430000000 450000000 0x2e 0 0 0xff 0x0",   // RX band 2
+		"1240000000 1300000000 0x2e 0 0 0xff 0x0",  // RX band 3
+		"144000000 148000000 0x2e 5 100 0xff 0x0",  // TX band 1 (mW window)
+		"vfo_ops=0x1f",
+		"targetable_vfo=0x0",
+		"timeout=1000",
+		"rigctld_version=5.0.3",
+		"ctcss_list= 67.0 69.3",
+		"hamlib_version=5.0.3",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("dump_state missing %q in:\n%s", want, joined)
+		}
+	}
+
+	// The no-chk_vfo gate is per-connection: a fresh connection must NOT see
+	// the key=value block even though another connection ran \chk_vfo.
+	fresh := dial(t, addr)
+	defer fresh.close()
+	fdl := fresh.send("\\dump_state")
+	if strings.Contains(strings.Join(fdl, "\n"), "vfo_ops=") {
+		t.Fatalf("fresh-connection dump_state must omit the key=value block:\n%v", fdl)
+	}
+	// Ungated output ends at has_set_parm (0x0) — no `done` line.
+	if fdl[len(fdl)-1] != "0x0" {
+		t.Fatalf("ungated dump_state last line = %q, want 0x0 (has_set_parm)", fdl[len(fdl)-1])
+	}
+	for _, l := range fdl {
+		if l == "done" || strings.HasPrefix(l, "vfo_ops=") || strings.HasPrefix(l, "ctcss_list=") {
+			t.Fatalf("ungated dump_state must not contain %q", l)
+		}
+	}
+}
+
+func TestWireDumpCaps(t *testing.T) {
+	stub := &stubRig{}
+	addr, cleanup := startServer(t, stub, Config{})
+	defer cleanup()
+
+	c := dial(t, addr)
+	defer c.close()
+
+	got := c.send("\\dump_caps")
+	if len(got) < 2 {
+		t.Fatalf("dump_caps = %q, want caps text + RPRT 0", got)
+	}
+	if got[len(got)-1] != "RPRT 0" {
+		t.Fatalf("dump_caps terminator = %q, want RPRT 0", got[len(got)-1])
+	}
+	capsText := strings.Join(got[:len(got)-1], "\n")
+	if len(capsText) == 0 {
+		t.Fatal("dump_caps returned empty caps text")
+	}
+	for _, want := range []string{"IC-910", "FREQ_RANGES", "VFO_SET", "TIMEOUT: 1000 ms"} {
+		if !strings.Contains(capsText, want) {
+			t.Fatalf("dump_caps missing %q in:\n%s", want, capsText)
+		}
+	}
+}
+
+func TestWireVFOTokenAccepted(t *testing.T) {
+	stub := &stubRig{getFreqHz: 145000000}
+	addr, cleanup := startServer(t, stub, Config{})
+	defer cleanup()
+
+	c := dial(t, addr)
+	defer c.close()
+
+	// VFO-mode token after the command (A/B/MAIN/SUB/MEM) is honored.
+	for _, vfo := range []string{"A", "B", "MAIN", "SUB", "MEM"} {
+		got := c.send("f " + vfo)
+		if len(got) != 2 || got[0] != "145000000" || got[1] != "RPRT 0" {
+			t.Fatalf("get_freq %s = %q, want [145000000 RPRT 0]", vfo, got)
+		}
+	}
+}
+
 func TestWireMaxClientsCap(t *testing.T) {
 	stub := &stubRig{getFreqHz: 145000000}
 	addr, cleanup := startServer(t, stub, Config{MaxClients: 1})

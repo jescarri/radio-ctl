@@ -148,6 +148,15 @@ func (s *Server) untrack(conn net.Conn) {
 	}
 }
 
+// connection carries the per-connection protocol state. One goroutine owns
+// it (serveConn), so no locking is needed.
+type connection struct {
+	// chkVFO is set once \chk_vfo has been executed on this connection;
+	// \dump_state emits its key=value block only when it is true (upstream
+	// 3.3-compatibility gate, rigctl_parse.c dump_state).
+	chkVFO bool
+}
+
 // serveConn runs the line reader/dispatcher for one client until EOF or an
 // unrecoverable read error. One goroutine per connection (upstream parity).
 func (s *Server) serveConn(conn net.Conn) {
@@ -156,11 +165,12 @@ func (s *Server) serveConn(conn net.Conn) {
 
 	r := bufio.NewReaderSize(conn, 4096)
 	w := newResponder(conn, s.cfg.LegacyResponses)
+	cs := &connection{}
 
 	for {
 		line, err := r.ReadString('\n')
 		if len(line) > 0 {
-			s.handleLine(w, trimEOL(line))
+			s.handleLine(w, cs, trimEOL(line))
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -172,7 +182,8 @@ func (s *Server) serveConn(conn net.Conn) {
 }
 
 // handleLine dispatches one LF-terminated (EOL-stripped) client line.
-func (s *Server) handleLine(w *responder, line string) {
+// cs is the per-connection state (chk_vfo gate).
+func (s *Server) handleLine(w *responder, cs *connection, line string) {
 	switch {
 	case line == "":
 		return // blank line: no command, no reply (upstream ignores it).
@@ -200,15 +211,23 @@ func (s *Server) handleLine(w *responder, line string) {
 		return
 	}
 
-	d := &dispatcher{srv: s, p: p}
+	d := &dispatcher{srv: s, conn: cs, p: p}
 	w.setCommand(p.erp, e.key)
 	defer w.resetCommand() // ERP state auto-resets after each command.
 
 	r := e.h(d)
 	if r.raw != "" {
-		// Exempt handshake op (e.g. \chk_vfo): verbatim, no terminator,
-		// exempt from ERP and password (PLAN.md §1.5).
+		// Exempt handshake op (e.g. \chk_vfo, \dump_state): verbatim,
+		// exempt from ERP and password (PLAN.md §1.5). terminator=true
+		// appends the success line afterwards (\dump_caps → RPRT 0/OK).
 		w.w.Write([]byte(r.raw))
+		if r.terminator {
+			if s.cfg.LegacyResponses {
+				w.w.Write([]byte("OK\n"))
+			} else {
+				w.w.Write([]byte("RPRT 0\n"))
+			}
+		}
 		return
 	}
 	if code := errCode(r.err); code == 0 {

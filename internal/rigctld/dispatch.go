@@ -8,20 +8,25 @@ import (
 )
 
 // dispatcher carries the per-line context a handler needs: the server (for
-// the shared Command surface and caps) and the parsed line.
+// the shared Command surface and caps), the per-connection state, and the
+// parsed line.
 type dispatcher struct {
-	srv *Server
-	p   parsedLine
+	srv  *Server
+	conn *connection
+	p    parsedLine
 }
 
 // result is a handler's outcome. Exactly one of raw / records+err applies:
-//   - raw non-empty: write verbatim, no terminator (exempt handshake ops).
+//   - raw non-empty: write verbatim; terminator=true appends the RPRT 0/OK
+//     line afterwards (\dump_caps), otherwise no terminator (exempt
+//     handshake ops like \chk_vfo and \dump_state, which end in `done`).
 //   - otherwise: records are the get-command value line(s); err drives the
 //     RPRT/OK-ERR terminator via errCode.
 type result struct {
-	raw     string
-	records []string
-	err     error
+	raw        string
+	terminator bool // raw + this: append the success terminator after the text
+	records    []string
+	err        error
 }
 
 // tableEntry binds a command token (short or long form) to its handler.
@@ -61,6 +66,8 @@ var table = map[string]tableEntry{
 
 	// Handshake / info ops (daemon-only additions, PLAN.md §1.5).
 	"chk_vfo":        {exempt: true, h: hChkVFO},
+	"dump_state":     {exempt: true, h: hDumpState},
+	"dump_caps":      {h: hDumpCaps},
 	"hamlib_version": {h: hHamlibVersion},
 	"client_version": {h: hClientVersion},
 }
@@ -147,10 +154,17 @@ func hSetMode(d *dispatcher) result {
 	return result{err: d.srv.cmd.SetMode(vfo, m, pb)}
 }
 
-// splitVfoToken peels a leading VFO-mode token (A / B / MAIN / SUB) off the
-// arg list. Without one the command targets the main operating bank —
-// protocol choice: upstream VFO-mode daemons insert the VFO token after the
-// command; IC-910's active bank is MAIN (rig.VFOMain).
+// splitVfoToken peels a leading VFO-mode token off the arg list. Accepted
+// tokens (upstream VFO-mode daemons insert them after the command):
+//
+//	A    → rig.VFOA     (VFO A)
+//	B    → rig.VFOMB    (VFO B)
+//	MAIN → rig.VFOMain  (MAIN bank — also the default when no token is given)
+//	SUB  → rig.VFOSub   (SUB bank)
+//	MEM  → rig.VFOMem   (memory channel; memory entry itself goes via set_mem)
+//
+// Without a token the command targets the main operating bank — IC-910's
+// active bank is MAIN (rig.VFOMain).
 func splitVfoToken(args []string) (rig.VFO, []string) {
 	if len(args) > 0 {
 		switch args[0] {
@@ -162,6 +176,8 @@ func splitVfoToken(args []string) (rig.VFO, []string) {
 			return rig.VFOMain, args[1:]
 		case "SUB":
 			return rig.VFOSub, args[1:]
+		case "MEM":
+			return rig.VFOMem, args[1:]
 		}
 	}
 	return rig.VFOMain, args
@@ -202,14 +218,19 @@ func hGetDCD(d *dispatcher) result {
 }
 
 // hChkVFO: `\chk_vfo` → bare `0` (VFO-mode daemon), exempt from RPRT/ERP/
-// password — the first handshake step clients send (PLAN.md §1.5).
-func hChkVFO(*dispatcher) result {
+// password — the first handshake step clients send (PLAN.md §1.5). Executing
+// it arms the per-connection chk_vfo gate that controls whether \dump_state
+// emits its key=value block (upstream 3.3-compatibility behavior).
+func hChkVFO(d *dispatcher) result {
+	d.conn.chkVFO = true
 	return result{raw: "0\n"}
 }
 
 // hHamlibVersion: `\hamlib_version` → protocol version string + RPRT 0.
+// The pinned value lives in hamlibVersion (dump.go), shared with the
+// dump_state version fields.
 func hHamlibVersion(*dispatcher) result {
-	return result{records: []string{"5.0.3 (radio-ctl rigctld engine)"}}
+	return result{records: []string{hamlibVersion + " (radio-ctl rigctld engine)"}}
 }
 
 // hClientVersion: `\client_version` → client protocol version + RPRT 0.
