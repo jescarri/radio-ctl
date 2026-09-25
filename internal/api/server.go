@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
@@ -27,6 +29,9 @@ type Server struct {
 	hub *hub
 	log *slog.Logger
 	mux *http.ServeMux
+
+	pollMu   sync.Mutex
+	pollStop chan struct{} // non-nil while the meter poller is running
 }
 
 // New builds a Server over cmd. b may be nil to disable WebSocket event
@@ -67,6 +72,55 @@ func (s *Server) routes() {
 
 // Handler returns the HTTP handler for embedding in an http.Server.
 func (s *Server) Handler() http.Handler { return s.mux }
+
+// StartMeterPolling begins a background poller that reads S/SWR/ALC/COMP every
+// interval and publishes them to WebSocket subscribers (D7/D9). Each read is a
+// LOW-priority request on the writer queue, so active VFO-control writes
+// (Gpredict-style continuous set_freq) always jump ahead — the poller yields
+// rather than starves control traffic. Idempotent; interval defaults to 1s.
+func (s *Server) StartMeterPolling(interval time.Duration) {
+	s.pollMu.Lock()
+	defer s.pollMu.Unlock()
+	if s.pollStop != nil {
+		return // already running
+	}
+	if interval <= 0 {
+		interval = time.Second
+	}
+	stop := make(chan struct{})
+	s.pollStop = stop
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				// Each GetMeter publishes a MeterEvent on the bus; the bridge
+				// forwards it to all WS subscribers. Reads are low priority.
+				for _, m := range []rig.Meter{rig.MeterSQL, rig.MeterSWR, rig.MeterALC, rig.MeterCOMP} {
+					if _, err := s.cmd.GetMeter(m); err != nil && s.log != nil {
+						s.log.Debug("meter poll", "meter", m, "err", err.Error())
+					}
+				}
+			}
+		}
+	}()
+}
+
+// StopMeterPolling stops the background meter poller (idempotent).
+func (s *Server) StopMeterPolling() {
+	s.pollMu.Lock()
+	defer s.pollMu.Unlock()
+	if s.pollStop != nil {
+		close(s.pollStop)
+		s.pollStop = nil
+	}
+}
+
+// Close stops background work (the meter poller). Safe to call more than once.
+func (s *Server) Close() { s.StopMeterPolling() }
 
 // onEvent forwards one rig event to all WS subscribers as a JSON "event" frame.
 func (s *Server) onEvent(ev rig.Event) {

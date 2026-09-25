@@ -162,3 +162,16 @@ const (
 	S_MEM_SATMODE910 = 0x07 // Satellite mode on/off (D2).
 	S_MEM_BANDSCOPE  = 0x08 // Simple bandscope on/off (D3).
 )
+
+// IsReadCommand reports whether cmd is a read/readback command (as opposed to a
+// state-changing control/set). Reads and background polling are low priority on
+// the writer queue so that active VFO control writes (Gpredict-style continuous
+// set_freq) are never starved by them.
+func IsReadCommand(cmd byte) bool {
+	switch cmd {
+	case C_RD_FREQ, C_RD_MODE, C_R_O_DUP_OFFS, C_RD_SQSM, C_RD_TRXID:
+		return true
+	default:
+		return false
+	}
+}

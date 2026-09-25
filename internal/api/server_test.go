@@ -222,3 +222,47 @@ func TestWSHelloAndEvent(t *testing.T) {
 	}
 	t.Fatalf("did not receive a ws event frame after SetFreq")
 }
+
+// TestMeterPollingStreamsWS verifies the D7/D9 background poller streams meter
+// events to a connected WebSocket client.
+func TestMeterPollingStreamsWS(t *testing.T) {
+	fr := transport.NewFakeRig()
+	r, err := rig.New(rig.Config{Transport: fr})
+	if err != nil {
+		t.Fatalf("rig.New: %v", err)
+	}
+	defer r.Close()
+
+	srv := New(r, r.Bus(), nil)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Fast poll interval for the test.
+	srv.StartMeterPolling(30 * time.Millisecond)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	conn, _, err := (&websocket.Dialer{HandshakeTimeout: 3 * time.Second}).Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.Close()
+
+	// Skip the initial state hello, then look for a meter event frame.
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	gotEvent := false
+	for i := 0; i < 40 && !gotEvent; i++ {
+		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, raw, rerr := conn.ReadMessage()
+		if rerr != nil {
+			continue
+		}
+		var msg wsMessage
+		if json.Unmarshal(raw, &msg) == nil && msg.Type == "event" {
+			gotEvent = true
+		}
+	}
+	if !gotEvent {
+		t.Fatal("no meter event streamed to WS within timeout")
+	}
+}

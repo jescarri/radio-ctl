@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 )
@@ -114,5 +115,85 @@ func TestWriterWithFakeRig(t *testing.T) {
 	want := mustBCD(t, 12_000_000)
 	if string(data) != string(want) {
 		t.Fatalf("read-back = % X, want % X", data, want)
+	}
+}
+
+// gatedTransport blocks its first Transceive call until released, so the writer
+// is held in-flight while later calls queue up. It records operation order by
+// frame[0].
+type gatedTransport struct {
+	mu      sync.Mutex
+	order   []byte
+	release chan struct{}
+	started bool
+}
+
+func (g *gatedTransport) Transceive(frame []byte, wantData bool) (bool, []byte, error) {
+	g.mu.Lock()
+	first := !g.started
+	g.started = true
+	g.order = append(g.order, frame[0])
+	g.mu.Unlock()
+	if first {
+		<-g.release // hold the writer until released.
+	}
+	return true, []byte{frame[0]}, nil
+}
+func (g *gatedTransport) Close() error { return nil }
+
+// TestWriterWritePriority proves a control write jumps ahead of queued reads:
+// with the writer held on an in-flight read and two more reads queued, a
+// high-priority write must be served before those queued reads.
+func TestWriterWritePriority(t *testing.T) {
+	t.Parallel()
+	g := &gatedTransport{release: make(chan struct{})}
+	w := NewWriter(g)
+	defer w.Close()
+
+	// In-flight low-priority read (holds the writer).
+	go func() { _, _, _ = w.Transceive([]byte{1}, true) }()
+	// Let it start and block.
+	time.Sleep(50 * time.Millisecond)
+
+	// Queue two more reads (low priority) and one control write (high priority).
+	var wg sync.WaitGroup
+	for _, id := range []byte{2, 3} {
+		wg.Add(1)
+		go func(id byte) { defer wg.Done(); _, _, _ = w.Transceive([]byte{id}, true) }(id)
+	}
+	wg.Add(1)
+	go func() { defer wg.Done(); _, _, _ = w.TransceiveControl([]byte{9}, false) }()
+	time.Sleep(50 * time.Millisecond)
+
+	// Release the in-flight read; the writer should now serve the write (9)
+	// before the queued reads (2, 3).
+	close(g.release)
+	wg.Wait()
+	_, _, _ = w.Transceive([]byte{1}, true) // drain the first call's return
+
+	g.mu.Lock()
+	order := append([]byte(nil), g.order...)
+	g.mu.Unlock()
+
+	idx9, idx2, idx3 := -1, -1, -1
+	for i, b := range order {
+		switch b {
+		case 9:
+			idx9 = i
+		case 2:
+			if idx2 < 0 {
+				idx2 = i
+			}
+		case 3:
+			if idx3 < 0 {
+				idx3 = i
+			}
+		}
+	}
+	if idx9 == -1 || idx2 == -1 {
+		t.Fatalf("order missing ops: %v", order)
+	}
+	if !(idx9 < idx2 && idx9 < idx3) {
+		t.Fatalf("write (9) not served before queued reads; order=%v (idx9=%d idx2=%d idx3=%d)", order, idx9, idx2, idx3)
 	}
 }

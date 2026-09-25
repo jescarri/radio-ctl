@@ -214,8 +214,14 @@ func (r *Rig) setModeCache(v VFO, m civ.Mode, pb int) {
 
 // --- wire helper ---
 
-// send performs a single serialized Transceive over the writer queue.
+// send performs a single serialized Transceive over the writer queue. Reads and
+// background polling go on the low-priority lane; state-changing control writes
+// (set_freq, set_mode, PTT, RIT/XIT) go high priority so active VFO control is
+// never starved by meter polling or readbacks.
 func (r *Rig) send(cmd byte, sub int, data []byte, wantData bool) (bool, []byte, error) {
 	frame := civ.BuildFrame(r.caps.DefaultAddr, civ.CTRLID, cmd, sub, data)
-	return r.wr.Transceive(frame, wantData)
+	if civ.IsReadCommand(cmd) {
+		return r.wr.Transceive(frame, wantData)
+	}
+	return r.wr.TransceiveControl(frame, wantData)
 }
