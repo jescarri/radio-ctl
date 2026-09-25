@@ -155,6 +155,12 @@ type connection struct {
 	// \dump_state emits its key=value block only when it is true (upstream
 	// 3.3-compatibility gate, rigctl_parse.c dump_state).
 	chkVFO bool
+	// authed is set once the per-connection password check passes (only used
+	// when Config.PasswordMode is enabled; off by default — PLAN §1.5/§6).
+	authed bool
+	// lockMode, when true, suppresses mode changes on this connection
+	// (upstream \set_lock_mode semantics: locking affects set_mode only).
+	lockMode bool
 }
 
 // serveConn runs the line reader/dispatcher for one client until EOF or an
@@ -208,6 +214,14 @@ func (s *Server) handleLine(w *responder, cs *connection, line string) {
 		// Unknown command: silent on the wire, logged to stderr
 		// (PLAN.md §6 decision — deliberate upstream parity).
 		s.log.Printf("unknown command: %q", short(line))
+		return
+	}
+
+	// Password gate (only when enabled): all commands except the upstream
+	// exemption list require a prior successful \password on this connection.
+	if s.cfg.PasswordMode && !cs.authed && !passwordExempt(p.token) {
+		s.log.Printf("command %q rejected: not authenticated", short(line))
+		w.emitFailure(RIG_ESECURITY)
 		return
 	}
 

@@ -14,6 +14,7 @@ const (
 	RIG_EPROTO    = 8  // Protocol error (NAK, short readback)
 	RIG_ERJCTED   = 9  // Rejected by policy (PTT gate)
 	RIG_ESECURITY = 19 // Password failure
+	RIG_EACCESS   = 22 // Access denied (lock mode)
 )
 
 // errCode maps a Go error returned by rig.Command to its Hamlib wire code.
@@ -33,6 +34,12 @@ func errCode(err error) int {
 	var ptt *rig.ErrPTTBlocked
 	if errors.As(err, &ptt) {
 		return RIG_ERJCTED
+	}
+	if _, ok := err.(errSecurity); ok {
+		return RIG_ESECURITY
+	}
+	if _, ok := err.(errAccess); ok {
+		return RIG_EACCESS
 	}
 	if errors.Is(err, rig.ErrNotImplemented) {
 		return RIG_ENIMPL

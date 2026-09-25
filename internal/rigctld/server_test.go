@@ -579,6 +579,93 @@ func TestWireFullCommandTable(t *testing.T) {
 	}
 }
 
+// TestWirePasswordGate verifies the per-connection password gate (off by
+// default; when on, non-exempt commands -> RPRT -19 until \password matches).
+func TestWirePasswordGate(t *testing.T) {
+	// md5("secret") = 5eb63bbbe01eeed093cb22bb8f5acdc3
+	digest, _ := parseMD5("5eb63bbbe01eeed093cb22bb8f5acdc3")
+	stub := &stubRig{getFreqHz: 145000000}
+	addr, cleanup := startServer(t, stub, Config{PasswordMode: true, PasswordMD5: digest})
+	defer cleanup()
+
+	c := dial(t, addr)
+	defer c.close()
+
+	// Before auth: get_freq (non-exempt) is rejected with ESECURITY (-19).
+	if got := c.send("f"); len(got) != 1 || got[0] != "RPRT -19" {
+		t.Fatalf("pre-auth get_freq = %q, want [RPRT -19]", got)
+	}
+	// chk_vfo is exempt: works without auth.
+	if got := c.send("\\chk_vfo"); len(got) != 1 || got[0] != "0" {
+		t.Fatalf("exempt chk_vfo = %q, want [0]", got)
+	}
+	// Wrong password -> -19.
+	if got := c.send("\\password 00000000000000000000000000000000"); len(got) != 1 || got[0] != "RPRT -19" {
+		t.Fatalf("wrong password = %q, want [RPRT -19]", got)
+	}
+	// Correct password -> RPRT 0, then get_freq works.
+	if got := c.send("\\password 5eb63bbbe01eeed093cb22bb8f5acdc3"); len(got) != 1 || got[0] != "RPRT 0" {
+		t.Fatalf("correct password = %q, want [RPRT 0]", got)
+	}
+	if got := c.send("f"); len(got) != 2 || got[0] != "145000000" || got[1] != "RPRT 0" {
+		t.Fatalf("post-auth get_freq = %q, want [145000000 RPRT 0]", got)
+	}
+}
+
+// TestWireLockMode verifies \set_lock_mode suppresses set_mode only (freq still works).
+func TestWireLockMode(t *testing.T) {
+	stub := &stubRig{}
+	addr, cleanup := startServer(t, stub, Config{})
+	defer cleanup()
+
+	c := dial(t, addr)
+	defer c.close()
+
+	if got := c.send("\\set_lock_mode 1"); len(got) != 1 || got[0] != "RPRT 0" {
+		t.Fatalf("set_lock_mode = %q", got)
+	}
+	// set_mode now suppressed -> EACCESS (-22); freq unaffected.
+	if got := c.send("M USB"); len(got) != 1 || got[0] != "RPRT -22" {
+		t.Fatalf("locked set_mode = %q, want [RPRT -22]", got)
+	}
+	if got := c.send("F 146000000"); len(got) != 1 || got[0] != "RPRT 0" {
+		t.Fatalf("locked set_freq = %q, want [RPRT 0]", got)
+	}
+	if got := c.send("\\get_lock_mode"); len(got) != 2 || got[0] != "1" || got[1] != "RPRT 0" {
+		t.Fatalf("get_lock_mode = %q, want [1 RPRT 0]", got)
+	}
+}
+
+// TestWireDaemonOps exercises the no-op/info daemon ops and streaming ENIMPL.
+func TestWireDaemonOps(t *testing.T) {
+	stub := &stubRig{}
+	addr, cleanup := startServer(t, stub, Config{})
+	defer cleanup()
+
+	c := dial(t, addr)
+	defer c.close()
+
+	for _, line := range []string{"\\pause 0", "\\set_cache 100", "\\set_twiddle 5",
+		"\\set_separator ", "\\set_vfo_opt 1"} {
+		if got := c.send(line); len(got) != 1 || got[0] != "RPRT 0" {
+			t.Fatalf("daemon op %q = %q, want [RPRT 0]", line, got)
+		}
+	}
+	if got := c.send("\\get_cache"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_cache = %q", got)
+	}
+	if got := c.send("\\get_twiddle"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_twiddle = %q", got)
+	}
+	if got := c.send("\\get_modes"); len(got) != 2 || got[1] != "RPRT 0" {
+		t.Fatalf("get_modes = %q", got)
+	}
+	// streaming (raw byte 0xb0) -> ENIMPL (-4).
+	if got := c.send("\xb0"); len(got) != 1 || got[0] != "RPRT -4" {
+		t.Fatalf("streaming = %q, want [RPRT -4]", got)
+	}
+}
+
 // TestWireParityLetters pins the rigctl short-form letter bindings against the
 // authoritative Hamlib table (rigctl_parse.c): P/p=parm (ENIMPL on IC-910),
 // D/d=dcs_code, T/t=ptt. Guards against the earlier p/P=ptt and d=dcd mistakes.

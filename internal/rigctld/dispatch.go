@@ -208,6 +208,58 @@ var table = map[string]tableEntry{
 	"4":        {key: "power", get: true, h: hMW2power},
 	"mW2power": {key: "power", get: true, h: hMW2power},
 
+	// Daemon ops (T10): pause/halt, cache/twiddle no-ops, lock mode,
+	// separator, vfo option + info queries, streaming (ENIMPL).
+	"\x8c":       {h: hPause},
+	"pause":    {h: hPause},
+	"\xf1":       {h: hHalt},
+	"halt":     {h: hHalt},
+	"\x95":       {h: hSetCache},
+	"set_cache":  {h: hSetCache},
+	"\x96":       {key: "cache", get: true, h: hGetCache},
+	"get_cache":  {key: "cache", get: true, h: hGetCache},
+	"\x8d":       {h: hSetTwiddle},
+	"set_twiddle": {h: hSetTwiddle},
+	"\x8e":       {key: "twiddle", get: true, h: hGetTwiddle},
+	"get_twiddle": {key: "twiddle", get: true, h: hGetTwiddle},
+	"\xa2":       {h: hSetLockMode},
+	"set_lock_mode": {h: hSetLockMode},
+	"\xa3":       {key: "lock_mode", get: true, h: hGetLockMode},
+	"get_lock_mode": {key: "lock_mode", get: true, h: hGetLockMode},
+	"\xa0":       {h: hSetSeparator},
+	"set_separator": {h: hSetSeparator},
+	"\xa1":       {key: "separator", get: true, h: hGetSeparator},
+	"get_separator": {key: "separator", get: true, h: hGetSeparator},
+	"\xf2":       {h: hSetVfoOpt},
+	"set_vfo_opt": {h: hSetVfoOpt},
+	"\xf3":       {key: "vfo_info", get: true, h: hGetVfoInfo},
+	"get_vfo_info": {key: "vfo_info", get: true, h: hGetVfoInfo},
+	"\xf5":       {key: "rig_info", get: true, h: hGetRigInfo},
+	"get_rig_info": {key: "rig_info", get: true, h: hGetRigInfo},
+	"\xf4":       {key: "vfo_list", get: true, h: hGetVfoList},
+	"get_vfo_list": {key: "vfo_list", get: true, h: hGetVfoList},
+	"\xf6":       {key: "modes", get: true, h: hGetModes},
+	"get_modes":  {key: "modes", get: true, h: hGetModes},
+	"\xf7":       {key: "mode_bw", get: true, h: hGetModeBandwidths},
+	"get_mode_bandwidths": {key: "mode_bw", get: true, h: hGetModeBandwidths},
+
+	// password (exempt from its own gate).
+	"\x98":       {h: hPassword},
+	"password":   {h: hPassword},
+
+	// streaming 0xb0-0xba → ENIMPL (-4) on IC-910 (no audio over CAT).
+	"\xb0": {key: "stream_caps", get: true, h: hStream},
+	"\xb1": {h: hStream},
+	"\xb2": {h: hStream},
+	"\xb3": {key: "stream_status", get: true, h: hStream},
+	"\xb4": {h: hStream},
+	"\xb5": {h: hStream},
+	"\xb6": {h: hStream},
+	"\xb7": {h: hStream},
+	"\xb8": {key: "stream_meta", get: true, h: hStream},
+	"\xb9": {h: hStream},
+	"\xba": {key: "stream_list", get: true, h: hStream},
+
 	// Handshake / info ops (daemon-only additions, PLAN.md §1.5).
 	"chk_vfo":        {exempt: true, h: hChkVFO},
 	"\xf0":           {exempt: true, h: hChkVFO},
@@ -277,6 +329,9 @@ func hGetMode(d *dispatcher) result {
 // string; passband -1 means "do not change". The mode must be in
 // rig.Caps().Modes or the command fails EINVAL before touching the wire.
 func hSetMode(d *dispatcher) result {
+	if d.conn.lockMode {
+		return result{err: errAccess("locked")} // \set_lock_mode suppresses mode changes (PLAN §1.5)
+	}
 	args := d.p.args
 	vfo, args := splitVfoToken(args)
 	if len(args) == 0 {
