@@ -37,14 +37,14 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
 ## Tasks
 
 ### Phase 0 — foundation (keystone; must be coherent before leaf layers)
-- [ ] T1 `internal/civ` frame codec: BCD freq encode/decode, mode+passband bytes,
+- [x] T1 `internal/civ` frame codec: BCD freq encode/decode, mode+passband bytes,
       level bytes, ACK(0xFB)/NAK(0xFA), timeout(1s)/retry(3); command constants.
-      Table-driven unit tests (pure Go).
-- [ ] T2 `internal/transport`: Transport interface, FTDI serial impl (8N1, baud cfg),
+      Table-driven unit tests (pure Go). — commit 342735f
+- [x] T2 `internal/transport`: Transport interface, FTDI serial impl (8N1, baud cfg),
       single-writer FIFO queue, transceive listener goroutine; **fake-rig stub** that
-      emulates IC-910 responses for CI-free tests. Tests.
-- [ ] T3 `internal/rig`: IC-910 caps struct, authoritative state engine (cache + event
-      invalidation), the shared **Command interface**, op→CI-V mapping. Tests.
+      emulates IC-910 responses for CI-free tests. Tests. — commit 9afc0af
+- [x] T3 `internal/rig`: IC-910 caps struct, authoritative state engine (cache + event
+      invalidation), the shared **Command interface**, op→CI-V mapping. Tests. — commit 5adc284
 
 ### Phase 1 — rigctl command parity
 - [ ] T4 Finalize shared Command interface covering full §1.2 table; document contract.
@@ -87,3 +87,10 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
 - 2026-09-24: Feature created from docs/PLAN.md. Maintainer decisions: fake-rig first;
   live read/write only with explicit per-command approval; PTT never without approval.
   Sequence chosen: build all phases against fake rig, then gated live testing.
+- 2026-09-24: Foundation T1-T3 complete on branch feature/ic910-phases-1-2-3.
+  Ground truth pulled from local Hamlib (../Hamlib):
+  real CI-V frame is `FE FE addr ctrl cmd [sub] data FD` (NOT the plan's AA..AA note);
+  BCD freq = little-endian packed nibbles, 10 digits/5 bytes; CTCSS = 3-byte
+  big-endian BCD tenths-of-Hz. Fixed worker bugs: FromBCD scale init (0->1),
+  push-frame parser sub-vs-data for C_SND_FREQ. All tests pass -race; go vet clean.
+  PTT gated by PTTPolicy (block honored, no wire/cache change). FakeRig = CI-free oracle.
