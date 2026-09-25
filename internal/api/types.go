@@ -94,6 +94,9 @@ type stateSnapshot struct {
 	DCD       bool           `json:"dcd"`
 	Mem       int            `json:"mem"`
 	Ant       int            `json:"ant"`
+	DCS       int            `json:"dcs"` // DTCS code, 0 = none (D6).
+	VoxDelay  int            `json:"vox_delay"`
+	ModeQuirk bool           `json:"mode_quirk"` // D5 firmware FM/RTTY swap flag.
 	Meters    meters         `json:"meters"`
 	Bandscope bandscopeState `json:"bandscope"`
 }
@@ -157,6 +160,15 @@ func buildSnapshot(cmd rig.Command) stateSnapshot {
 	}
 	if on, err := cmd.GetBandScope(); err == nil {
 		s.Bandscope = bandscopeState{On: on}
+	}
+	if dcs, err := cmd.GetDCS(); err == nil {
+		s.DCS = dcs
+	}
+	if vd, err := cmd.GetVoxDelay(); err == nil {
+		s.VoxDelay = vd
+	}
+	if qk, err := cmd.GetModeMapQuirk(); err == nil {
+		s.ModeQuirk = qk
 	}
 	return s
 }

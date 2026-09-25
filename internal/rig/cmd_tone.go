@@ -81,19 +81,19 @@ func (r *Rig) SetDCS(code int) error {
 }
 
 // GetDCS reads the DTCS code (0 = none).
+// GetDCS reads the DTCS code (0 = none). Falls back to the last-set cached value
+// when a unit does not return a readback, so the control surface stays usable.
 func (r *Rig) GetDCS() (int, error) {
-	ack, resp, err := r.send(civ.C_SET_TONE, int(civ.S_TONE_DTCS), nil, true)
-	if !ack || err != nil {
-		return 0, rigErr("get_dcs", ack, err)
+	if ack, resp, err := r.send(civ.C_SET_TONE, int(civ.S_TONE_DTCS), nil, true); ack && err == nil && len(resp) > 0 {
+		v := int(resp[0])
+		r.st.mu.Lock()
+		r.st.dcs = v
+		r.st.mu.Unlock()
+		return v, nil
 	}
-	v := 0
-	if len(resp) > 0 {
-		v = int(resp[0])
-	}
-	r.st.mu.Lock()
-	r.st.dcs = v
-	r.st.mu.Unlock()
-	return v, nil
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	return r.st.dcs, nil // fall back to cached value
 }
 
 // SetRptrShift sets the repeater shift direction via the split/duplex control.

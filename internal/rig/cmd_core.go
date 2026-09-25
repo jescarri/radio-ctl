@@ -44,7 +44,7 @@ func (r *Rig) GetMode(vfo VFO) (civ.Mode, int, error) {
 	if len(resp) == 0 {
 		return 0, -1, errors.New("rig: get_mode: empty readback")
 	}
-	m := civ.DecodeMode(resp[0], r.caps.ModeMapQuirk)
+	m := civ.DecodeMode(resp[0], r.modeQuirk())
 	pb := -1
 	if len(resp) > 1 {
 		pb = int(resp[1])
@@ -53,9 +53,16 @@ func (r *Rig) GetMode(vfo VFO) (civ.Mode, int, error) {
 	return m, pb, nil
 }
 
+// modeQuirk returns the D5 firmware-flag state under lock.
+func (r *Rig) modeQuirk() bool {
+	r.capsMu.RLock()
+	defer r.capsMu.RUnlock()
+	return r.caps.ModeMapQuirk
+}
+
 // SetMode sets the operating mode (and passband when pb != civ.PassbandOmit).
 func (r *Rig) SetMode(vfo VFO, m civ.Mode, pb int) error {
-	mb := civ.EncodeMode(m, r.caps.ModeMapQuirk)
+	mb := civ.EncodeMode(m, r.modeQuirk())
 	var data []byte
 	if pb != civ.PassbandOmit && pb >= 0 {
 		data = []byte{byte(pb)}

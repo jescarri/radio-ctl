@@ -144,6 +144,54 @@ func (r *Rig) GetSweepInterval() (int, error) {
 	return r.st.sweepIntv, nil
 }
 
+// --- Extended menu parity (T16) ---
+
+// SetVoxDelay sets the VOX delay (IC-910H C_CTL_MEM VOXDELAY). The value is a
+// single-byte setting in the 0-255 range carried by C_CTL_MEM.
+func (r *Rig) SetVoxDelay(ms int) error {
+	if ms < 0 || ms > 255 {
+		return fmt.Errorf("rig: vox delay must be 0-255 (got %d)", ms)
+	}
+	data, err := encodeLevel(ms)
+	if err != nil {
+		return err
+	}
+	ack, _, err := r.send(civ.C_CTL_MEM, int(civ.S_MEM_VOXDELAY), data, false)
+	if !ack || err != nil {
+		return rigErr("set_voxdelay", ack, err)
+	}
+	r.st.mu.Lock()
+	r.st.voxDelay = ms
+	r.st.mu.Unlock()
+	r.bus.Publish(StateChanged("voxdelay", 0))
+	return nil
+}
+
+// GetVoxDelay returns the tracked VOX delay in milliseconds.
+func (r *Rig) GetVoxDelay() (int, error) {
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	return r.st.voxDelay, nil
+}
+
+// SetModeMapQuirk toggles the D5 firmware flag: some IC-910 units swap the
+// FM(0x05)/RTTY(0x04) wire codes. When on, RTTY is exposed as a selectable mode
+// and the encode/decode path applies the swap. It takes effect for subsequent
+// SetMode/GetMode calls.
+func (r *Rig) SetModeMapQuirk(on bool) error {
+	r.capsMu.Lock()
+	r.caps.ModeMapQuirk = on
+	r.capsMu.Unlock()
+	return nil
+}
+
+// GetModeMapQuirk reports the current D5 firmware-flag state.
+func (r *Rig) GetModeMapQuirk() (bool, error) {
+	r.capsMu.RLock()
+	defer r.capsMu.RUnlock()
+	return r.caps.ModeMapQuirk, nil
+}
+
 // --- Resync (D8) ---
 
 // Resync performs a full re-read of the rig state and refreshes the authoritative

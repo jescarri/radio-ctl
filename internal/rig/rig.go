@@ -55,7 +55,8 @@ type state struct {
 	satMode   bool
 	satPair   SatellitePair
 	bandScope bool
-	sweepIntv int // seconds (3/5/10).
+	sweepIntv int    // seconds (3/5/10).
+	voxDelay  int    // ms (T16 extended menu).
 }
 
 func newState() *state {
@@ -74,6 +75,7 @@ func newState() *state {
 // Rig is the authoritative IC-910 state engine and the shared Command surface.
 type Rig struct {
 	caps   Caps
+	capsMu sync.RWMutex // guards caps.ModeMapQuirk (D5 runtime toggle).
 	wr     *transport.Writer
 	tr     transport.Transport // for event wiring (may be FakeRig).
 	bus    *Bus

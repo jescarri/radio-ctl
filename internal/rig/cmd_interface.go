@@ -110,6 +110,10 @@ type Command interface {
 	GetBandScope() (bool, error)
 	SetSweepInterval(s int) error
 	GetSweepInterval() (int, error)
+	SetVoxDelay(ms int) error
+	GetVoxDelay() (int, error)
+	SetModeMapQuirk(on bool) error
+	GetModeMapQuirk() (bool, error)
 }
 
 // Stateful extends Command with the state-engine operations that are not part of

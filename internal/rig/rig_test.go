@@ -477,3 +477,65 @@ func TestMemoryRangeRejectsOutOfRange(t *testing.T) {
 		t.Fatal("ReadMem negative channel should be rejected")
 	}
 }
+
+// TestVoxDelay pins the T16 extended-menu VOX delay control.
+func TestVoxDelay(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetVoxDelay(10); err != nil {
+		t.Fatalf("SetVoxDelay: %v", err)
+	}
+	got, _ := r.GetVoxDelay()
+	if got != 10 {
+		t.Fatalf("GetVoxDelay = %d, want 10", got)
+	}
+	for _, bad := range []int{-1, 256} {
+		if err := r.SetVoxDelay(bad); err == nil {
+			t.Fatalf("SetVoxDelay(%d) should be rejected", bad)
+		}
+	}
+}
+
+// TestModeMapQuirk pins the D5 firmware flag: toggling it changes how FM/RTTY
+// encode, and RTTY stays a selectable mode.
+func TestModeMapQuirk(t *testing.T) {
+	r, _ := newTestRig(t)
+	if on, _ := r.GetModeMapQuirk(); on {
+		t.Fatal("quirk should default off")
+	}
+	// Normal map: FM -> 0x05.
+	if b := civ.EncodeMode(civ.ModeFM, false); b != byte(civ.ModeFM) {
+		t.Fatalf("normal EncodeMode(FM) = %#x", b)
+	}
+	// Quirk on: FM <-> RTTY swap.
+	if err := r.SetModeMapQuirk(true); err != nil {
+		t.Fatalf("SetModeMapQuirk: %v", err)
+	}
+	if on, _ := r.GetModeMapQuirk(); !on {
+		t.Fatal("quirk should be on after Set")
+	}
+	if b := civ.EncodeMode(civ.ModeFM, true); b != byte(civ.ModeRTTY) {
+		t.Fatalf("quirk EncodeMode(FM) = %#x, want RTTY %#x", b, byte(civ.ModeRTTY))
+	}
+	if m := civ.DecodeMode(byte(civ.ModeRTTY), true); m != civ.ModeFM {
+		t.Fatalf("quirk DecodeMode(RTTY) = %s, want FM", m)
+	}
+	_ = r // keep rig reference for clarity
+}
+
+// TestDCSRoundTrip pins D6: a DTCS code set and read back.
+func TestDCSRoundTrip(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetDCS(45); err != nil {
+		t.Fatalf("SetDCS: %v", err)
+	}
+	got, err := r.GetDCS()
+	if err != nil {
+		t.Fatalf("GetDCS: %v", err)
+	}
+	if got != 45 {
+		t.Fatalf("DCS = %d, want 45", got)
+	}
+	if err := r.SetDCS(999); err == nil {
+		t.Fatal("SetDCS(999) out of range should be rejected")
+	}
+}

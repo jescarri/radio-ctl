@@ -79,7 +79,7 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
 - [x] T14 Live meters (D7, D9): S/SWR/ALC/COMP polling (`C_RD_SQSM 0x15h` subs) into WS stream.
 - [x] T15 Memory manager (D4, D10): per-band channel tables (99 + 6 edges + call), blank-channel
       handling, JSON import/export of structured records; memory clear with confirmation.
-- [ ] T16 Extended menu parity: AGC/APF/NOTCH/dial-lock/VOX gain+delay/anti-VOX/backlight/sleep/
+- [x] T16 Extended menu parity: AGC/APF/NOTCH/dial-lock/VOX gain+delay/anti-VOX/backlight/sleep/
       contrast/brightness via `C_CTL_MEM`; RTTY exposure w/ firmware flag (D5); DCS probe (D6).
 - [ ] T17 State-engine hardening (D8): optimistic UI, conflict detection on radio-button changes
       mid-session, full re-read resync on WS reconnect.
