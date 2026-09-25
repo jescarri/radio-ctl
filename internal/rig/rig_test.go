@@ -296,3 +296,60 @@ func TestResync(t *testing.T) {
 		t.Fatalf("snapshot active_vfo = %v, want MAIN", snap["active_vfo"])
 	}
 }
+
+// TestRITRangeSSB pins D1 range enforcement: ±1 kHz on SSB (USB).
+func TestRITRangeSSB(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetMode(VFOMain, civ.ModeUSB, 2); err != nil {
+		t.Fatalf("SetMode USB: %v", err)
+	}
+	if err := r.SetRIT(1000); err != nil {
+		t.Fatalf("SetRIT +1000 (at limit) should be allowed: %v", err)
+	}
+	if err := r.SetRIT(-1000); err != nil {
+		t.Fatalf("SetRIT -1000 (at limit) should be allowed: %v", err)
+	}
+	if err := r.SetRIT(2000); err == nil {
+		t.Fatal("SetRIT +2000 in USB should be rejected (max ±1 kHz)")
+	}
+	if err := r.SetXIT(1500); err == nil {
+		t.Fatal("SetXIT +1500 in USB should be rejected (max ±1 kHz)")
+	}
+}
+
+// TestRITRangeFM pins D1 range enforcement: ±5 kHz on FM.
+func TestRITRangeFM(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetMode(VFOMain, civ.ModeFM, 2); err != nil {
+		t.Fatalf("SetMode FM: %v", err)
+	}
+	if err := r.SetRIT(5000); err != nil {
+		t.Fatalf("SetRIT +5000 (at limit) in FM should be allowed: %v", err)
+	}
+	if err := r.SetRIT(-5000); err != nil {
+		t.Fatalf("SetRIT -5000 (at limit) in FM should be allowed: %v", err)
+	}
+	if err := r.SetRIT(6000); err == nil {
+		t.Fatal("SetRIT +6000 in FM should be rejected (max ±5 kHz)")
+	}
+}
+
+// TestRITRoundTrip verifies the offset is cached and readable after a set.
+func TestRITRoundTrip(t *testing.T) {
+	r, _ := newTestRig(t)
+	if err := r.SetMode(VFOMain, civ.ModeUSB, 2); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	if err := r.SetRIT(750); err != nil {
+		t.Fatalf("SetRIT: %v", err)
+	}
+	if got := r.st.rit; got != 750 {
+		t.Fatalf("cached rit = %d, want 750", got)
+	}
+	if err := r.SetXIT(-250); err != nil {
+		t.Fatalf("SetXIT: %v", err)
+	}
+	if got := r.st.xit; got != -250 {
+		t.Fatalf("cached xit = %d, want -250", got)
+	}
+}

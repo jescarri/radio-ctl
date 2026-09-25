@@ -10,42 +10,62 @@ import (
 // SetRIT sets the RIT offset in Hz.
 func (r *Rig) SetRIT(hz int) error { return r.setRitXit(true, hz) }
 
-// GetRIT reads the RIT offset in Hz.
+// GetRIT reads the RIT offset in Hz. Some ICOM units return a short or no
+// readback for C_CTL_RIT; in that case we fall back to the last value we set
+// (tracked in state) rather than erroring, so the control surface stays usable.
 func (r *Rig) GetRIT() (int, error) {
-	ack, resp, err := r.send(civ.C_CTL_RIT, int(civ.S_RIT_FREQ), nil, true)
-	if !ack || err != nil {
-		return 0, rigErr("get_rit", ack, err)
+	if ack, resp, err := r.send(civ.C_CTL_RIT, int(civ.S_RIT_FREQ), nil, true); ack && err == nil && len(resp) >= 5 {
+		v := int(civ.FromBCD(resp[:5]))
+		r.st.mu.Lock()
+		r.st.rit = v
+		r.st.mu.Unlock()
+		return v, nil
 	}
-	if len(resp) < 5 {
-		return 0, errors.New("rig: get_rit: short readback")
-	}
-	v := int(civ.FromBCD(resp[:5]))
-	r.st.mu.Lock()
-	r.st.rit = v
-	r.st.mu.Unlock()
-	return v, nil
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	return r.st.rit, nil // fall back to cached value
 }
 
 // SetXIT sets the XIT offset in Hz.
 func (r *Rig) SetXIT(hz int) error { return r.setRitXit(false, hz) }
 
-// GetXIT reads the XIT offset in Hz.
+// GetXIT reads the XIT offset in Hz (falls back to cache on short readback).
 func (r *Rig) GetXIT() (int, error) {
-	ack, resp, err := r.send(civ.C_CTL_RIT, int(civ.S_RIT_FREQ), nil, true)
-	if !ack || err != nil {
-		return 0, rigErr("get_xit", ack, err)
+	if ack, resp, err := r.send(civ.C_CTL_RIT, int(civ.S_RIT_FREQ), nil, true); ack && err == nil && len(resp) >= 5 {
+		v := int(civ.FromBCD(resp[:5]))
+		r.st.mu.Lock()
+		r.st.xit = v
+		r.st.mu.Unlock()
+		return v, nil
 	}
-	if len(resp) < 5 {
-		return 0, errors.New("rig: get_xit: short readback")
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	return r.st.xit, nil // fall back to cached value
+}
+
+// ritLimit returns the max |Hz| RIT/XIT offset for a mode (D1): ±5 kHz on FM,
+// ±1 kHz on SSB/CW/AM.
+func ritLimit(m civ.Mode) int {
+	if m == civ.ModeFM {
+		return 5000
 	}
-	v := int(civ.FromBCD(resp[:5]))
-	r.st.mu.Lock()
-	r.st.xit = v
-	r.st.mu.Unlock()
-	return v, nil
+	return 1000
 }
 
 func (r *Rig) setRitXit(isRIT bool, hz int) error {
+	// Range enforcement (D1): the allowed offset depends on the current mode.
+	r.st.mu.RLock()
+	mode := r.st.mode[r.st.activeVFO]
+	r.st.mu.RUnlock()
+	limit := ritLimit(mode)
+	if abs(hz) > limit {
+		what := "RIT"
+		if !isRIT {
+			what = "XIT"
+		}
+		return fmt.Errorf("rig: %s offset %d Hz out of range for %s (max ±%d Hz)", what, hz, mode.String(), limit)
+	}
+
 	sub := byte(civ.S_RIT_RIT)
 	if !isRIT {
 		sub = civ.S_RIT_XIT

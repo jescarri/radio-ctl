@@ -134,3 +134,11 @@ func (m Meter) name() string {
 		return fmt.Sprintf("meter%d", int(m))
 	}
 }
+
+// abs returns the absolute value of an int.
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

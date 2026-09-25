@@ -73,7 +73,7 @@ daemon-wide mutex). WS broadcast for state/PTT/DCD/meters.
       no-op-with-correct-response. Tests.
 
 ### Phase 3 — delta features (D1–D10)
-- [ ] T11 RIT/XIT full impl (D1): `C_CTL_RIT 0x21h` + `S_MEM_RIT` select; ±1 kHz SSB/CW, ±5 kHz FM.
+- [x] T11 RIT/XIT full impl (D1): `C_CTL_RIT 0x21h` + `S_MEM_RIT` select; ±1 kHz SSB/CW, ±5 kHz FM.
 - [ ] T12 Satellite suite (D2): SATMODE on/off, sat-mem select + read/write (10), uplink/downlink pairing.
 - [ ] T13 Bandscope panel (D3): ON/OFF + sweep interval (3/5/10 s); "no real waterfall" note.
 - [ ] T14 Live meters (D7, D9): S/SWR/ALC/COMP polling (`C_RD_SQSM 0x15h` subs) into WS stream.
