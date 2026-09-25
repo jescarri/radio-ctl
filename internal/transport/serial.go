@@ -2,7 +2,9 @@ package transport
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -104,6 +106,45 @@ func configureTermios(fd int, baud int) error {
 
 // Transceive writes the frame and reads the single ACK/NAK byte. When
 // wantData is true it additionally reads the data payload up to the FI byte.
+// civDebug returns true when RADIO_CTL_CIV_DEBUG is set to a non-empty value,
+// enabling byte-level logging of every frame sent and received. It is off by
+// default and intended for diagnosing live-rig link issues (echo, collisions).
+func civDebug() bool {
+	return os.Getenv("RADIO_CTL_CIV_DEBUG") != ""
+}
+
+func dbgDump(tag string, b []byte) {
+	if !civDebug() {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "[civ-debug] %s: % x\n", tag, b)
+}
+
+// readFrame reads one CI-V frame: bytes until the FI terminator (inclusive), or
+// up to maxBytes. It uses a bounded poll so a silent link does not block forever.
+func (s *Serial) readFrame(maxBytes int, window time.Duration) ([]byte, error) {
+	var out []byte
+	deadline := time.Now().Add(window)
+	for len(out) < maxBytes && time.Now().Before(deadline) {
+		fds := []unix.PollFd{{Fd: int32(s.f.Fd()), Events: unix.POLLIN}}
+		n, perr := unix.Poll(fds, 80)
+		if n == 1 && fds[0].Revents&unix.POLLIN != 0 {
+			var b [1]byte
+			if r, _ := unix.Read(int(s.f.Fd()), b[:]); r == 1 {
+				out = append(out, b[0])
+				if b[0] == civ.FI {
+					return out, nil
+				}
+				continue
+			}
+		}
+		if perr != nil || len(out) > 0 {
+			return out, perr // error, or data seen and now quiet -> stop
+		}
+	}
+	return out, nil
+}
+
 func (s *Serial) Transceive(frame []byte, wantData bool) (bool, []byte, error) {
 	if s.f == nil {
 		return false, nil, ErrNotOpen
@@ -111,25 +152,58 @@ func (s *Serial) Transceive(frame []byte, wantData bool) (bool, []byte, error) {
 	if _, err := s.f.Write(frame); err != nil {
 		return false, nil, err
 	}
-	var b [1]byte
-	if _, err := unix.Read(int(s.f.Fd()), b[:]); err != nil {
-		return false, nil, err
-	}
-	ack := b[0] == civ.ACK
-	if !wantData {
-		return ack, nil, nil
-	}
-	var data []byte
-	for {
-		if _, err := unix.Read(int(s.f.Fd()), b[:]); err != nil {
-			return false, nil, err
-		}
-		if b[0] == civ.FI {
+	dbgDump("TX", frame)
+
+	// ICOM half-duplex serial loops TX back to RX: the first frame we read is our
+	// own echo (byte-identical to what we sent). Discard it and any async frames,
+	// then parse the rig's real response. (Hamlib rigs/icom/frame.c send_cmd.)
+	for i := 0; i < 4; i++ {
+		fr, _ := s.readFrame(32, 500*time.Millisecond)
+		if len(fr) == 0 {
 			break
 		}
-		data = append(data, b[0])
+		dbgDump("RX", fr)
+		if isEcho(frame, fr) {
+			continue // our own loopback; read the next frame.
+		}
+		return parseResponse(frame, fr, wantData)
 	}
-	return ack, data, nil
+	return false, nil, errors.New("transport: no response from radio")
+}
+
+// isEcho reports whether rx is the loopback echo of tx (byte-identical and
+// longer than a bare ACK/NAK), per Hamlib's `memcmp(buf, sendbuf) == 0` check.
+func isEcho(tx, rx []byte) bool {
+	if len(rx) <= 4 || len(tx) != len(rx) {
+		return false
+	}
+	for i := range tx {
+		if tx[i] != rx[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// parseResponse extracts the ACK bit and data payload from a real response.
+// Handles both shapes seen on the wire: a bare ACK/NAK byte (set commands) and a
+// full response frame `PR PR x y cmd data… FI` (read commands).
+func parseResponse(tx, rx []byte, wantData bool) (bool, []byte, error) {
+	// Bare ACK / NAK.
+	if len(rx) == 1 {
+		return rx[0] == civ.ACK, nil, nil
+	}
+	// Full response frame: data sits between the command byte and the trailing FI.
+	if rx[0] == civ.PR && len(rx) >= 6 && rx[len(rx)-1] == civ.FI {
+		data := rx[5 : len(rx)-1]
+		return true, append([]byte(nil), data...), nil
+	}
+	// Fallback: treat as a data run terminated by FI (legacy shape).
+	if len(rx) >= 2 && rx[len(rx)-1] == civ.FI {
+		data := rx[1 : len(rx)-1]
+		return true, append([]byte(nil), data...), nil
+	}
+	return false, nil, errors.New("transport: unrecognized response shape")
 }
 
 // Close closes the port. It is safe to call multiple times.
