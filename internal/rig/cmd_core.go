@@ -6,18 +6,20 @@ import (
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 )
 
-// GetFreq reads the operating frequency for vfo.
+// GetFreq reads the operating frequency for vfo. On a transient wire failure or
+// short readback it falls back to the authoritative cache (T17/D8) so a flaky
+// 19200-baud link doesn't break the control surface; it only errors when there's
+// neither a live readback nor a cached value.
 func (r *Rig) GetFreq(vfo VFO) (uint64, error) {
-	ack, resp, err := r.send(civ.C_RD_FREQ, civ.SNone, nil, true)
-	if !ack || err != nil {
-		return 0, rigErr("get_freq", ack, err)
+	if ack, resp, err := r.send(civ.C_RD_FREQ, civ.SNone, nil, true); ack && err == nil && len(resp) >= 5 {
+		f := civ.FromBCD(resp[:5])
+		r.setFreqCache(vfo, f)
+		return f, nil
 	}
-	if len(resp) < 5 {
-		return 0, errors.New("rig: get_freq: short readback")
+	if cached := r.freqOf(vfo); cached > 0 {
+		return cached, nil // fall back to authoritative cache
 	}
-	f := civ.FromBCD(resp[:5])
-	r.setFreqCache(vfo, f)
-	return f, nil
+	return 0, errors.New("rig: get_freq: no live readback and no cached frequency")
 }
 
 // SetFreq sets the operating frequency for vfo.
@@ -40,22 +42,23 @@ func (r *Rig) SetFreq(vfo VFO, hz uint64) error {
 	return nil
 }
 
-// GetMode reads the operating mode and passband for vfo.
+// GetMode reads the operating mode and passband for vfo. Like GetFreq it falls
+// back to the authoritative cache on a transient wire failure or empty readback,
+// erroring only when there's neither a live readback nor a cached value.
 func (r *Rig) GetMode(vfo VFO) (civ.Mode, int, error) {
-	ack, resp, err := r.send(civ.C_RD_MODE, civ.SNone, nil, true)
-	if !ack || err != nil {
-		return 0, -1, rigErr("get_mode", ack, err)
+	if ack, resp, err := r.send(civ.C_RD_MODE, civ.SNone, nil, true); ack && err == nil && len(resp) > 0 {
+		m := civ.DecodeMode(resp[0], r.modeQuirk())
+		pb := -1
+		if len(resp) > 1 {
+			pb = int(resp[1])
+		}
+		r.setModeCache(vfo, m, pb)
+		return m, pb, nil
 	}
-	if len(resp) == 0 {
-		return 0, -1, errors.New("rig: get_mode: empty readback")
+	if m, pb, ok := r.modeCached(vfo); ok {
+		return m, pb, nil // fall back to authoritative cache
 	}
-	m := civ.DecodeMode(resp[0], r.modeQuirk())
-	pb := -1
-	if len(resp) > 1 {
-		pb = int(resp[1])
-	}
-	r.setModeCache(vfo, m, pb)
-	return m, pb, nil
+	return 0, -1, errors.New("rig: get_mode: no live readback and no cached mode")
 }
 
 // modeQuirk returns the D5 firmware-flag state under lock.

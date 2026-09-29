@@ -567,3 +567,57 @@ func TestOptimisticRollback(t *testing.T) {
 		t.Fatalf("cache after NAK = %d, want rolled-back 145000000", got)
 	}
 }
+
+// TestGetFreqCacheFallback pins T17/D8: when the live readback fails (transient
+// 19200-baud flake), GetFreq falls back to the authoritative cache instead of
+// erroring, so the control surface stays usable.
+func TestGetFreqCacheFallback(t *testing.T) {
+	fr := transport.NewFakeRig()
+	r, err := New(Config{Transport: fr})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer r.Close()
+
+	// Populate the authoritative cache with a known frequency.
+	if err := r.SetFreq(VFOMain, 145000000); err != nil {
+		t.Fatalf("SetFreq: %v", err)
+	}
+
+	// Now make the rig NAK frequency READS (simulate a transient readback failure).
+	fr.NakCommands = map[byte]bool{civ.C_RD_FREQ: true}
+
+	got, err := r.GetFreq(VFOMain)
+	if err != nil {
+		t.Fatalf("GetFreq should fall back to cache, got error: %v", err)
+	}
+	if got != 145000000 {
+		t.Fatalf("GetFreq fallback = %d, want cached 145000000", got)
+	}
+}
+
+// TestGetModeCacheFallback pins the same T17/D8 fallback for GetMode.
+func TestGetModeCacheFallback(t *testing.T) {
+	fr := transport.NewFakeRig()
+	r, err := New(Config{Transport: fr})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer r.Close()
+
+	// Populate the cache with a known mode.
+	if err := r.SetMode(VFOMain, civ.ModeUSB, 0); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+
+	// NAK mode reads to simulate a transient readback failure.
+	fr.NakCommands = map[byte]bool{civ.C_RD_MODE: true}
+
+	m, _, err := r.GetMode(VFOMain)
+	if err != nil {
+		t.Fatalf("GetMode should fall back to cache, got error: %v", err)
+	}
+	if m != civ.ModeUSB {
+		t.Fatalf("GetMode fallback = %s, want cached USB", m)
+	}
+}

@@ -230,6 +230,18 @@ func (r *Rig) modeOf(v VFO) (civ.Mode, int) {
 	return r.st.mode[v], r.st.passbd[v]
 }
 
+// modeCached returns the cached mode/passband for vfo plus whether a value is
+// present. Unlike modeOf it distinguishes "never set" from a legitimate LSB(0).
+func (r *Rig) modeCached(v VFO) (civ.Mode, int, bool) {
+	r.st.mu.RLock()
+	defer r.st.mu.RUnlock()
+	m, ok := r.st.mode[v]
+	if !ok {
+		return 0, -1, false
+	}
+	return m, r.st.passbd[v], true
+}
+
 // --- wire helper ---
 
 // send performs a single serialized Transceive over the writer queue. Reads and

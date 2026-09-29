@@ -122,24 +122,39 @@ func dbgDump(tag string, b []byte) {
 
 // readFrame reads one CI-V frame: bytes until the FI terminator (inclusive), or
 // up to maxBytes. It uses a bounded poll so a silent link does not block forever.
+// readFrame reads a CI-V frame from the port. It terminates on the FI (0x0A)
+// terminator byte, or — for responses that lack one — after `quiesce` of silence
+// once at least one byte has been received. A single quiet poll between bytes is
+// NOT treated as end-of-frame: at 19200 baud the rig can have inter-byte gaps
+// well over a short poll window while it generates a readback, and stopping on
+// the first gap truncates multi-byte responses (freq/mode) into "short/empty
+// readback". `window` bounds the total wait.
 func (s *Serial) readFrame(maxBytes int, window time.Duration) ([]byte, error) {
+	const quiesce = 60 * time.Millisecond // silence that ends a non-FI-terminated frame
 	var out []byte
 	deadline := time.Now().Add(window)
+	lastByte := time.Time{} // when we last received a byte
 	for len(out) < maxBytes && time.Now().Before(deadline) {
 		fds := []unix.PollFd{{Fd: int32(s.f.Fd()), Events: unix.POLLIN}}
-		n, perr := unix.Poll(fds, 80)
+		n, perr := unix.Poll(fds, 20)
 		if n == 1 && fds[0].Revents&unix.POLLIN != 0 {
 			var b [1]byte
 			if r, _ := unix.Read(int(s.f.Fd()), b[:]); r == 1 {
 				out = append(out, b[0])
+				lastByte = time.Now()
 				if b[0] == civ.FI {
-					return out, nil
+					return out, nil // frame complete (terminated by FI)
 				}
 				continue
 			}
 		}
-		if perr != nil || len(out) > 0 {
-			return out, perr // error, or data seen and now quiet -> stop
+		if perr != nil {
+			return out, perr
+		}
+		// No byte this poll. If we have data and the link has been quiet for
+		// `quiesce`, the frame is complete (no FI terminator on this response).
+		if len(out) > 0 && time.Since(lastByte) >= quiesce {
+			return out, nil
 		}
 	}
 	return out, nil
@@ -149,24 +164,45 @@ func (s *Serial) Transceive(frame []byte, wantData bool) (bool, []byte, error) {
 	if s.f == nil {
 		return false, nil, ErrNotOpen
 	}
-	if _, err := s.f.Write(frame); err != nil {
-		return false, nil, err
-	}
-	dbgDump("TX", frame)
-
 	// ICOM half-duplex serial loops TX back to RX: the first frame we read is our
 	// own echo (byte-identical to what we sent). Discard it and any async frames,
 	// then parse the rig's real response. (Hamlib rigs/icom/frame.c send_cmd.)
-	for i := 0; i < 4; i++ {
-		fr, _ := s.readFrame(32, 500*time.Millisecond)
-		if len(fr) == 0 {
+	// At 19200 baud a readback can occasionally miss our window entirely; for
+	// reads (wantData) retry the whole exchange a bounded number of times before
+	// reporting no response. Reads are idempotent so re-sending is safe; writes
+	// are not retried here — a NAK is meaningful.
+	attempts := 1
+	if wantData {
+		attempts = 3
+	}
+	var lastErr error
+	for a := 0; a < attempts; a++ {
+		if _, err := s.f.Write(frame); err != nil {
+			return false, nil, err
+		}
+		dbgDump("TX", frame)
+		for i := 0; i < 4; i++ {
+			fr, _ := s.readFrame(32, 500*time.Millisecond)
+			if len(fr) == 0 {
+				break
+			}
+			dbgDump("RX", fr)
+			if isEcho(frame, fr) {
+				continue // our own loopback; read the next frame.
+			}
+			ack, data, perr := parseResponse(frame, fr, wantData)
+			if ack || perr == nil {
+				return ack, data, perr
+			}
+			lastErr = perr
+		}
+		if !wantData {
 			break
 		}
-		dbgDump("RX", fr)
-		if isEcho(frame, fr) {
-			continue // our own loopback; read the next frame.
-		}
-		return parseResponse(frame, fr, wantData)
+		time.Sleep(20 * time.Millisecond) // let the rig settle before retrying
+	}
+	if lastErr != nil {
+		return false, nil, lastErr
 	}
 	return false, nil, errors.New("transport: no response from radio")
 }
