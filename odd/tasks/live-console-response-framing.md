@@ -28,18 +28,27 @@ j/J=RIT, z/Z=XIT, c/C=CTCSS, e/E=mem, no att command).
 
 ## Tasks
 
-- [ ] T1 Fix response read loop in cmd/rigctl-live/main.go: stop at terminator
+- [x] T1 Fix response read loop in cmd/rigctl-live/main.go: stop at terminator
       line (RPRT/OK/ERR); extract testable `readResponse(bufio.Reader)`.
-- [ ] T2 Add cmd/rigctl-live/main_test.go over net.Pipe: modern RPRT success,
+- [x] T2 Add cmd/rigctl-live/main_test.go over net.Pipe: modern RPRT success,
       legacy OK, RPRT error, EOF-without-terminator.
-- [ ] T3 Fix help text command mappings to match internal/rigctld/dispatch.go.
-- [ ] T4 Build + full test suite (race) + vet.
-- [ ] T5 Live validation vs real radio: daemon on /dev/ttyUSB0, drive with
+- [x] T3 Fix help text command mappings to match internal/rigctld/dispatch.go.
+- [x] T4 Build + full test suite (race) + vet.
+- [x] T5 Live validation vs real radio: daemon on /dev/ttyUSB0, drive with
       hamlib `rigctl` (read-only only — NO PTT), and rigctl-live piped session.
-- [ ] T6 Work-unit commit(s) on feature/ic910-phases-1-2-3; record SHAs here.
+- [x] T6 Work-unit commit(s) on feature/ic910-phases-1-2-3; record SHAs here.
 
 ## Evidence log
 
 - 2026-09-29: reproduced user report — `v` → `MAIN`, `RPRT 0`, then
   `<read error: ... i/o timeout>`; same for `f` (value + RPRT 0 + timeout).
   Daemon and CI-V link are healthy; console framing is the defect.
+- 2026-09-29: fixed + tested. Full suite green (`go test -race ./...`, all
+  packages ok, rigctld suite 34s), `go vet` clean, gofmt clean on touched files.
+- 2026-09-29: live validation vs real IC-910 (/dev/ttyUSB0 @ 19200) — hamlib
+  `rigctl -r localhost:4532`: `f` → 446425000 (then 145000000 after radio VFO
+  changed), `m` → FM + passband, `v` → MAIN/VFOA, `j` → 0; multi-command
+  session exit=0; invalid arg → RPRT -1; raw wire = value line + `RPRT 0\n`
+  (no blank lines). rigctl-live piped session: all commands answered inline,
+  no timeouts. No PTT command was ever sent.
+- Commit: 711f32c on feature/ic910-phases-1-2-3.
