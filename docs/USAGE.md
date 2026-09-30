@@ -26,6 +26,15 @@ Verify:
 ./bin/rigctl-golang --version
 ```
 
+Or use the Makefile:
+
+```bash
+make build      # builds radio-ctl, rigctl-golang, and rigctl-live into bin/
+make test       # full suite with the race detector
+make run-fake   # daemon against the emulator (no radio)
+make run DEVICE=/dev/ttyUSB0 BAUD=19200   # daemon against a real radio
+```
+
 ---
 
 ## Running the daemon
@@ -122,6 +131,28 @@ upstream rigctld. With `--legacy-responses` on the daemon you'll see `OK`/`ERR`.
 ./bin/rigctl-golang M USB                      # set mode USB     → RPRT 0
 ./bin/rigctl-golang F 145000000 M USB v MAIN   # several at once
 ./bin/rigctl-golang get_freq get_mode          # long names work too
+```
+
+---
+
+## Live console (`rigctl-live`)
+
+A tiny interactive console that uses **both** surfaces at once: a live view over
+the WebSocket (state + events pushed from any client) and command control over
+rigctld. Great for hands-on monitoring while you drive the radio.
+
+```bash
+./bin/radio-ctl --fake-rig &        # or your real-radio invocation
+./bin/rigctl-live -ws ws://localhost:8080/ws -rig localhost:4532
+```
+
+At the prompt, type rigctl commands (`f`, `F 145000000 M USB`, `T 1`, …) and see
+responses prefixed `[rig]`; state changes and meter events stream in prefixed
+`[ws]`. `help` lists commands; `quit` (or Ctrl-D) exits. It also works with piped
+stdin for scripting:
+
+```bash
+printf 'f\nF 145000000\nm\n' | ./bin/rigctl-live -rig localhost:4532
 ```
 
 ---

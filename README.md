@@ -74,6 +74,7 @@ Both surfaces dispatch into the **same** `rig.Command` interface over **one** CI
 | `internal/api` | HTTP REST + WebSocket control plane over `rig.Command` |
 | `cmd/radio-ctl` | The daemon: wires transport → engine → both surfaces |
 | `cmd/rigctl-golang` | A `rigctl`-compatible CLI client for the wire protocol |
+| `cmd/rigctl-live` | A tiny interactive console: live WebSocket view + rigctld command control |
 
 ## Design notes
 
@@ -82,6 +83,18 @@ Both surfaces dispatch into the **same** `rig.Command` interface over **one** CI
 - **Reads are resilient** — over the 19200-baud half-duplex link, readbacks can transiently fail; the engine falls back to its authoritative cache rather than breaking the UI.
 
 ## Development
+
+A Makefile wraps the common tasks:
+
+```bash
+make build      # build all three binaries into bin/
+make test       # full suite with the race detector
+make vet        # static checks
+make run-fake   # run the daemon against the built-in emulator
+make live       # open the rigctl-live console
+```
+
+Or use Go directly:
 
 ```bash
 go build ./...          # build everything
