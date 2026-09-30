@@ -18,12 +18,12 @@ const (
 
 // Event is one typed bus event. Only the fields relevant to Kind are set.
 type Event struct {
-	Kind  EventKind
-	Field string // StateChanged: which field ("freq", "mode", "vfo", ...).
-	VFO   VFO    // StateChanged: the VFO the change applies to (zero when n/a).
-	On    bool   // PTT / DCD: new state.
-	Name  string // Meter: meter name.
-	Val   int    // Meter: reading.
+	Kind  EventKind `json:"kind"`
+	Field string    `json:"field,omitempty"` // StateChanged: which field ("freq", "mode", ...).
+	VFO   VFO       `json:"vfo,omitempty"`   // StateChanged: the VFO the change applies to.
+	On    bool      `json:"on,omitempty"`    // PTT / DCD: new state.
+	Name  string    `json:"name,omitempty"`  // Meter: meter name.
+	Val   int       `json:"val,omitempty"`   // Meter: reading.
 }
 
 // StateChanged builds a cache-change event for field on vfo.
