@@ -97,18 +97,12 @@ func main() {
 			fmt.Fprintf(os.Stderr, "rigctl-live: send: %v\n", werr)
 			continue
 		}
-		// Read the response block: lines until a blank line (upstream framing).
-		for {
-			l, rerr := rigReader.ReadString('\n')
-			if rerr != nil {
-				print("[rig]", "<read error: "+rerr.Error()+">")
-				break
-			}
-			l = strings.TrimRight(l, "\r\n")
-			if l == "" {
-				break // end of this response block
-			}
+		lines, rerr := readResponse(rigReader)
+		for _, l := range lines {
 			print("[rig]", l)
+		}
+		if rerr != nil {
+			print("[rig]", "<read error: "+rerr.Error()+">")
 		}
 	}
 
@@ -119,18 +113,49 @@ func main() {
 	}
 }
 
+// readResponse reads one rigctld response block: value line(s) followed by
+// the exchange terminator. Hamlib's wire protocol ends every command with a
+// terminator line — `RPRT <code>` (modern), or `OK`/`ERR` (legacy 4.x) — and
+// never uses blank-line delimiters, so we stop at the terminator, not at a
+// blank line (which would block until the read deadline on every command).
+func readResponse(r *bufio.Reader) ([]string, error) {
+	var out []string
+	for {
+		l, err := r.ReadString('\n')
+		if len(l) > 0 {
+			out = append(out, strings.TrimRight(l, "\r\n"))
+		}
+		if err != nil {
+			return out, err
+		}
+		if isTerminator(out[len(out)-1]) {
+			return out, nil
+		}
+	}
+}
+
+// isTerminator reports whether a response line ends the exchange: an RPRT code
+// (modern) or OK/ERR (legacy 4.x). Mirrors rigctl-golang's client.
+func isTerminator(line string) bool {
+	switch line {
+	case "OK", "ERR":
+		return true
+	}
+	return strings.HasPrefix(line, "RPRT ")
+}
+
 func printHelp() {
 	fmt.Println(`Commands (sent over rigctld, upstream rigctl syntax):
   f / F <hz>            get_freq / set_freq
   m / M <mode> [pb]     get_mode / set_mode   (LSB USB CW FM)
   v / V [vfo]           get_vfo / set_vfo     (MAIN SUB A B)
-  i / I <hz>            get_rit / set_rit
-  x / X <hz> [mode]     get_xit / set_xit
-  a / A <db>            get_att / set_att
-  n / N <hz>            get_ctcss_tone / set_ctcss_tone
+  j / J <hz>            get_rit / set_rit
+  z / Z <hz>            get_xit / set_xit
+  c / C <tone>          get_ctcss_tone / set_ctcss_tone
   d / D <code>          get_dcs_code / set_dcs_code
-  j / J <n>             get_mem / set_mem
-  t <0|1>              get_dcd   (read data-carrier detect)
+  e / E <n>             get_mem / set_mem
+  y / Y <1|2>           get_ant / set_ant
+  t                     get_ptt   (read PTT state)
   T <0|1>              set_ptt   (key PTT — gated by the daemon's policy)
   *                     reset
 
@@ -138,6 +163,7 @@ Console:
   help / ?              this help
   quit / exit           leave (Ctrl-D also works)
 
-The live [ws] lines are pushed from the daemon's WebSocket stream — state
-changes made here or by any other client appear in real time.`)
+Responses end at the rigctld terminator line (RPRT/OK/ERR) — same framing as
+upstream rigctl. The live [ws] lines are pushed from the daemon's WebSocket
+stream — state changes made here or by any other client appear in real time.`)
 }
