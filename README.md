@@ -1,113 +1,113 @@
 # radio-ctl
 
-A Go control surface for the **ICOM IC-910(H)** HF/VHF/UHF transceiver, driven over CI-V CAT. It gives you one authoritative radio state engine with two ways to talk to it — a **rigctld-compatible wire protocol** (so Gpredict, fldigi, and any `rigctl` client just work) and an **HTTP + WebSocket control plane** for a Web UI.
+A modern control daemon for the **ICOM IC-910(H)** (2 m / 70 cm / 23 cm) over CI-V CAT.
+One binary gives you:
 
-Built against Hamlib master as the protocol ground truth. No external rig daemon required: this *is* the daemon.
+- a **Hamlib-compatible `rigctld`** (TCP `:4532`) — Gpredict, WSJT-X, fldigi, CQRLOG,
+  `rigctl -m 2`, … work unchanged. Its behaviour is verified byte-for-byte against
+  upstream Hamlib's own `rigctld -m 3044`, both on the real radio (read-only) and on
+  an emulator (writes);
+- a **REST + WebSocket API** and a **web console** (`:8080`) that looks like the IC-910
+  front panel, in dark and light themes, with keyboard frequency entry and live push of
+  every change, including tuning on the radio's own front panel;
+- **repeater, satellite and simplex consoles** backed by SQLite with YAML
+  export/import; applying one sets up the radio in a single call.
 
-## What it does
-
-- **Full rigctl command parity** — frequency, mode, VFO, split, RIT/XIT, meters, memory, tones (CTCSS/DCS), PTT/DCD, and more, over the standard rigctld TCP protocol (default `:4532`).
-- **Modern + legacy responses** — `RPRT <code>` by default; Hamlib 4.x `OK`/`ERR` behind a flag for old clients.
-- **Web control plane** — REST endpoints for state/freq/mode/PTT/meters/memory/satellite/bandscope, plus a live WebSocket event stream (state changes, PTT, DCD, meters).
-- **One writer, no contention** — a single serialized CI-V writer with a **write-priority lane**, so continuous control writes (e.g. Gpredict driving the VFOs) are never starved by background meter polling.
-- **IC-910H extras** — satellite uplink/downlink pairing, bandscope panel, extended menu (VOX delay, RTTY firmware flag, DCS), and a memory manager with JSON import/export.
-- **Runs without hardware** — a built-in IC-910 `FakeRig` emulator for development and testing.
+**Transmit safety:** radio-ctl never keys the transmitter unless started with
+`--allow-transmit`. PTT, CW and VOX-on are refused in the rig layer *and* again in the
+transport. `--read-only` refuses every CI-V frame that is not a pure query.
 
 ## Quick start
 
 ```bash
-# 1. Build
-go build -o bin/radio-ctl ./cmd/radio-ctl
-go build -o bin/rigctl-golang ./cmd/rigctl-golang
+make build                                   # bin/radio-ctl, rigctl-golang, rigctl-live, civ-guard
 
-# 2a. Run against the built-in emulator (no radio needed)
+# Emulator (no radio):
 ./bin/radio-ctl --fake-rig
 
-# 2b. …or against a real IC-910 on /dev/ttyUSB0 @ 19200 baud
+# Real radio (receive-side control; transmit refused):
 ./bin/radio-ctl --device /dev/ttyUSB0 --baud 19200
 
-# 3. Talk to it — rigctld wire protocol (default localhost:4532)
-./bin/rigctl-golang f                 # get_freq
-./bin/rigctl-golang F 145000000       # set_freq 145 MHz
-./bin/rigctl-golang M USB             # set_mode USB
-
-# …or the HTTP control plane (default localhost:8080)
-curl -s localhost:8080/api/v1/state
+# Look without touching anything:
+./bin/radio-ctl --device /dev/ttyUSB0 --read-only
 ```
 
-Then open `ws://localhost:8080/ws` in a WebSocket client for the live event stream.
+Then:
 
-**Full guide:** see [docs/USAGE.md](docs/USAGE.md) — daemon flags, the complete CLI reference, HTTP + WS API, real-radio hookup, and troubleshooting.
+```bash
+rigctl -m 2 -r localhost:4532 f m l STRENGTH       # Hamlib's own client
+./bin/rigctl-golang F 145500000 M USB f m           # bundled rigctl-style client
+curl -s localhost:8080/api/v1/state | jq            # REST
+xdg-open http://localhost:8080/                     # browser console
+curl -s -X POST localhost:8080/api/v1/presets/SO-50/apply   # satellite setup in one call
+```
+
+Guides: **[docs/USAGE.md](docs/USAGE.md)** (flags, API, presets, clients) ·
+[docs/COMMANDS.md](docs/COMMANDS.md) (rigctld ↔ CI-V mapping, parity notes) ·
+[docs/COMMISSIONING.md](docs/COMMISSIONING.md) (what this radio actually supports) ·
+[docs/DESIGN.md](docs/DESIGN.md) (architecture).
 
 ## Architecture
 
 ```
-                 ┌─────────────────────────────────────────────┐
-  rigctl client  │                radio-ctl daemon             │   Web UI
-  (Gpredict,     │                                                 │
-   fldigi, …)    │   ┌──────────┐   ┌──────────────────────┐      │
- ──TCP :4532────▶│   │ rigctld  │   │  HTTP + WebSocket    │◀─────┼── REST / WS
-                 │   │ wire eng.│   │  control plane       │      │
-                 │   └────┬─────┘   └──────────┬───────────┘      │
-                 │        │  dispatch          │                  │
-                 │        ▼                    ▼                  │
-                 │   ┌─────────────────────────────────────┐      │
-                 │   │     rig — one authoritative         │      │
-                 │   │     IC-910 state engine (Command)   │      │
-                 │   └──────────────────┬──────────────────┘      │
-                 │                      ▼                         │
-                 │        single serialized CI-V writer           │
-                 │        (write-priority lane)                   │
-                 └──────────────────┬─────────────────────────────┘
-                                    ▼  half-duplex serial, 19200 baud
-                                 IC-910(H)
+ Gpredict / WSJT-X / rigctl -m 2          browser console, scripts
+            │ rigctld TCP :4532                  │ REST + WebSocket :8080
+   ┌────────▼─────────┐                 ┌────────▼─────────┐
+   │ internal/rigctld │                 │   internal/api   │──── internal/preset
+   │ (Hamlib parser,  │                 │ (REST, WS events │
+   │  ERP, RPRT)      │                 │  + WS RPC)       │
+   └────────┬─────────┘                 └────────┬─────────┘
+            └──────────────┬─────────────────────┘
+                   ┌───────▼────────┐  one operation lock = rigctld's global mutex
+                   │   internal/rig │  Hamlib icom-backend semantics, VFO targeting,
+                   │ (state engine) │  state cache, event bus, transmit interlock
+                   └───────┬────────┘
+                   ┌───────▼────────┐  echo discard, reply matching, ACK/NAK frames,
+                   │internal/transport│ async (front-panel) routing, retry, guards
+                   └───────┬────────┘
+                       /dev/ttyUSB0 (CI-V 19200 8N1, addr 0x60)  — or FakeRig emulator
 ```
 
-Both surfaces dispatch into the **same** `rig.Command` interface over **one** CI-V writer, so a rigctl client and a Web UI can drive the same radio simultaneously without racing on the wire.
+| Package / command | Role |
+|---|---|
+| `internal/civ` | CI-V framing, BCD codecs, command constants, read-only/transmit frame classification |
+| `internal/transport` | `Link` (Hamlib `icom_one_transaction` semantics), `Serial`, guards, pty helper, `FakeRig` emulator |
+| `internal/rig` | IC-910 model: every operation encoded exactly like Hamlib's icom backend; cache + events |
+| `internal/rigctld` | Port of Hamlib `rigctl_parse.c`/`rigctld.c`: stream parser, command table, ERP, handshake |
+| `internal/api` | REST + WebSocket |
+| `internal/store` | SQLite catalog (satellites/transponders, repeaters, simplex, settings), YAML export/import |
+| `internal/preset` | Applies repeater / satellite / simplex presets to the rig |
+| `internal/rigctlclient` | rigctld client with reliable framing (used by the CLIs) |
+| `cmd/radio-ctl` | The daemon |
+| `cmd/rigctl-golang` | rigctl-compatible CLI |
+| `cmd/rigctl-live` | Interactive console: rigctld commands + live WebSocket view |
+| `cmd/civ-guard` | Read-only CI-V firewall (pty proxy) for safe live testing of any CAT client |
+| `ui/` | Web console source (Svelte 5 + Vite) |
+| `web/` | Embeds the built console (`web/dist`) |
 
-| Package | Role |
-|---------|------|
-| `internal/civ` | CI-V frame codec, BCD frequency encoding, IC-910 command/mode constants |
-| `internal/transport` | Serial transport (8N1), single-writer queue with priority lanes, `FakeRig` emulator, transceive event listener |
-| `internal/rig` | IC-910 caps + authoritative state engine; the shared `rig.Command` / `rig.Stateful` surface |
-| `internal/rigctld` | rigctld wire protocol (tokenizer, dispatcher, RPRT/ERP, Hamlib error mapping) |
-| `internal/api` | HTTP REST + WebSocket control plane over `rig.Command` |
-| `cmd/radio-ctl` | The daemon: wires transport → engine → both surfaces |
-| `cmd/rigctl-golang` | A `rigctl`-compatible CLI client for the wire protocol |
-| `cmd/rigctl-live` | A tiny interactive console: live WebSocket view + rigctld command control |
-
-## Design notes
-
-- **Ground truth is Hamlib master** — byte-level CI-V framing, BCD encoding, and the IC-910 mode map are taken from `rigs/icom/ic910.c`, `frame.c`, and `icom_defs.h`. See [docs/DESIGN.md](docs/DESIGN.md).
-- **PTT is gated** — live PTT keying goes through a policy gate; run with `--block-ptt` to refuse it entirely (e.g. for a receive-only or monitoring setup).
-- **Reads are resilient** — over the 19200-baud half-duplex link, readbacks can transiently fail; the engine falls back to its authoritative cache rather than breaking the UI.
-
-## Development
-
-A Makefile wraps the common tasks:
+## Testing
 
 ```bash
-make build      # build all three binaries into bin/
-make test       # full suite with the race detector
-make vet        # static checks
-make run-fake   # run the daemon against the built-in emulator
-make live       # open the rigctl-live console
+make test        # go test -race ./...  (unit + integration, emulator only)
+make conformance # upstream Hamlib oracle tests (needs rigctld/rigctl from Hamlib installed)
+make ui-test     # web console: svelte-check + Vitest + Playwright (against a fake-rig daemon)
 ```
 
-Or use Go directly:
+- **Unit:** CI-V codecs, frame classification, link semantics (echo, NAK frames,
+  collisions, stale replies, retries), every CI-V encoding.
+- **Integration:** rigctld / REST / WebSocket / CLIs / presets / daemon end-to-end over
+  the byte-level `FakeRig`, which mirrors this radio's probed behaviour (including the
+  commands it NAKs).
+- **Conformance:** a transcript captured from upstream `rigctld` on the live IC-910 is
+  replayed byte-for-byte; upstream `rigctld -m 3044` is run against a second emulator
+  over a pty and every response *and* every CI-V write is compared; Hamlib's
+  `rigctl -m 2` drives radio-ctl through the real netrigctl handshake.
 
-```bash
-go build ./...          # build everything
-go test -race ./...     # run the full suite (92+ tests) with the race detector
-go vet ./...            # static checks
-```
+## Status
 
-The whole stack is tested against the `FakeRig` emulator, so no radio is needed to develop.
-
-## Status & scope
-
-Phase 1–3 of [docs/PLAN.md](docs/PLAN.md) are implemented: full rigctl command parity, the rigctld wire protocol, and the IC-910H delta features (satellite, bandscope, extended menu, memory manager). See `odd/tasks/ic910-phases-1-2-3.md` for the task ledger.
-
-## License
-
-See repository license. Protocol behavior mirrors Hamlib (LGPL); this codebase is your own to license as you see fit.
+Implements docs/PLAN.md phases 1–3, the web console and the SQLite catalog. Built-in
+Doppler tracking and API authentication are planned; use Gpredict for Doppler until then. Deliberate differences from
+upstream (e.g. not clobbering VOX delay on `set_mode`, the transmit interlock) are listed
+in [docs/COMMANDS.md](docs/COMMANDS.md#rigctld-parity-and-deliberate-deviations).
+Hardware limits found during commissioning (no CAT RIT offset, no SWR/ALC meters, no
+DCS, …) are in [docs/COMMISSIONING.md](docs/COMMISSIONING.md).

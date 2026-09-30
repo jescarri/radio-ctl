@@ -2,34 +2,34 @@ package civ
 
 // Command bytes (C_*) from Hamlib icom_defs.h — the subset the IC-910 uses.
 const (
-	C_SND_FREQ = 0x00 // Send frequency data (transceive; radio-pushed).
-	C_SND_MODE = 0x01 // Send mode data (transceive; radio-pushed).
-	C_SET_FREQ   = 0x05 // Set frequency.
-	C_RD_FREQ    = 0x03 // Read frequency.
-	C_SET_MODE   = 0x06 // Set mode.
-	C_RD_MODE    = 0x04 // Read mode.
-	C_SET_VFO    = 0x07 // Select VFO / MAIN-SUB / memory mode.
-	C_SET_MEM    = 0x08 // Select memory channel.
-	C_WR_MEM     = 0x09 // Write current settings to memory.
-	C_MEM2VFO    = 0x0A // Transfer memory contents to VFO.
-	C_CLR_MEM    = 0x0B // Clear memory channel (D10).
+	C_SND_FREQ     = 0x00 // Send frequency data (transceive; radio-pushed).
+	C_SND_MODE     = 0x01 // Send mode data (transceive; radio-pushed).
+	C_SET_FREQ     = 0x05 // Set frequency.
+	C_RD_FREQ      = 0x03 // Read frequency.
+	C_SET_MODE     = 0x06 // Set mode.
+	C_RD_MODE      = 0x04 // Read mode.
+	C_SET_VFO      = 0x07 // Select VFO / MAIN-SUB / memory mode.
+	C_SET_MEM      = 0x08 // Select memory channel.
+	C_WR_MEM       = 0x09 // Write current settings to memory.
+	C_MEM2VFO      = 0x0A // Transfer memory contents to VFO.
+	C_CLR_MEM      = 0x0B // Clear memory channel (D10).
 	C_R_O_DUP_OFFS = 0x0C // Read duplex offset.
 	C_CTL_DUP_OFFS = 0x0D // Set duplex offset.
-	C_CTL_SCAN   = 0x0E // Control scan.
-	C_CTL_SPL    = 0x0F // Control split/duplex.
-	C_SET_TS     = 0x10 // Set tuning step.
-	C_CTL_ATT    = 0x11 // Control attenuator.
-	C_CTL_ANT    = 0x12 // Select antenna.
-	C_CTL_LVL    = 0x14 // Control level.
-	C_RD_SQSM    = 0x15 // Read squelch/meters (D9).
-	C_CTL_FUNC   = 0x16 // Control function.
-	C_SEND_CW    = 0x17 // Send CW (Morse).
-	C_SET_PWR    = 0x18 // Set power state.
-	C_RD_TRXID   = 0x19 // Read transceiver ID.
-	C_CTL_MEM    = 0x1A // Control memory parameters (IC-910H only).
-	C_SET_TONE   = 0x1B // Set CTCSS/DCS tone.
-	C_CTL_PTT    = 0x1C // Control PTT.
-	C_CTL_RIT    = 0x21 // Control RIT/XIT (D1).
+	C_CTL_SCAN     = 0x0E // Control scan.
+	C_CTL_SPL      = 0x0F // Control split/duplex.
+	C_SET_TS       = 0x10 // Set tuning step.
+	C_CTL_ATT      = 0x11 // Control attenuator.
+	C_CTL_ANT      = 0x12 // Select antenna.
+	C_CTL_LVL      = 0x14 // Control level.
+	C_RD_SQSM      = 0x15 // Read squelch/meters (D9).
+	C_CTL_FUNC     = 0x16 // Control function.
+	C_SEND_CW      = 0x17 // Send CW (Morse).
+	C_SET_PWR      = 0x18 // Set power state.
+	C_RD_TRXID     = 0x19 // Read transceiver ID.
+	C_CTL_MEM      = 0x1A // Control memory parameters (IC-910H only).
+	C_SET_TONE     = 0x1B // Set CTCSS/DCS tone.
+	C_CTL_PTT      = 0x1C // Control PTT.
+	C_CTL_RIT      = 0x21 // Control RIT/XIT (D1).
 )
 
 // Sub-command bytes for C_SET_MODE: the mode byte itself (see Mode constants).
@@ -65,10 +65,10 @@ const (
 
 // Sub-commands for C_CTL_ATT (S_ATT_*). IC-910 preamp/attenuator = 20 dB.
 const (
-	S_ATT_OFF    = 0x00
-	S_ATT_6DB    = 0x06
-	S_ATT_10DB   = 0x10
-	S_ATT_20DB   = 0x20
+	S_ATT_OFF  = 0x00
+	S_ATT_6DB  = 0x06
+	S_ATT_10DB = 0x10
+	S_ATT_20DB = 0x20
 )
 
 // Sub-commands for C_CTL_ANT (S_ANT_*).
@@ -79,22 +79,22 @@ const (
 
 // Sub-commands for C_CTL_LVL (S_LV_*).
 const (
-	S_LV_AF        = 0x01
-	S_LV_RF        = 0x02
-	S_LV_SQL       = 0x03
-	S_LV_IF        = 0x04
-	S_LV_APF       = 0x05
-	S_LV_NR        = 0x06
-	S_LV_CWPITCH   = 0x09
-	S_LV_RFPWR     = 0x0A
-	S_LV_MICGAIN   = 0x0B
-	S_LV_KEYSPD    = 0x0C
-	S_LV_NOTCHF    = 0x0D
-	S_LV_COMP      = 0x0E
-	S_LV_VOXGAIN   = 0x16
-	S_LV_ANTIVOX   = 0x17
-	S_LV_CONTRAST  = 0x18
-	S_LV_BRIGHT    = 0x19
+	S_LV_AF       = 0x01
+	S_LV_RF       = 0x02
+	S_LV_SQL      = 0x03
+	S_LV_IF       = 0x04
+	S_LV_APF      = 0x05
+	S_LV_NR       = 0x06
+	S_LV_CWPITCH  = 0x09
+	S_LV_RFPWR    = 0x0A
+	S_LV_MICGAIN  = 0x0B
+	S_LV_KEYSPD   = 0x0C
+	S_LV_NOTCHF   = 0x0D
+	S_LV_COMP     = 0x0E
+	S_LV_VOXGAIN  = 0x16
+	S_LV_ANTIVOX  = 0x17
+	S_LV_CONTRAST = 0x18
+	S_LV_BRIGHT   = 0x19
 )
 
 // Sub-commands for C_RD_SQSM (S_METER_*).
@@ -175,3 +175,45 @@ func IsReadCommand(cmd byte) bool {
 		return false
 	}
 }
+
+// TuningStep maps a tuning step in Hz to its C_SET_TS sub-command code
+// (Hamlib ic910_ts_sc_list, rigs/icom/icom.c).
+var TuningStepsIC910 = []struct {
+	Hz   int
+	Code byte
+}{
+	{1, 0x00}, {10, 0x01}, {50, 0x02}, {100, 0x03}, {1000, 0x04},
+	{5000, 0x05}, {6250, 0x06}, {10000, 0x07}, {12500, 0x08},
+	{20000, 0x09}, {25000, 0x10}, {100000, 0x11},
+}
+
+// AGC data values for C_CTL_FUNC S_FUNC_AGC (Hamlib D_AGC_*).
+const (
+	D_AGC_OFF       = 0x00
+	D_AGC_SUPERFAST = 0x01
+	D_AGC_FAST      = 0x02
+	D_AGC_SLOW      = 0x03
+	D_AGC_USER      = 0x04
+	D_AGC_MID       = 0x05
+	D_AGC_AUTO      = 0x06
+)
+
+// Memory-mode selection: C_SET_MEM with no data selects memory mode (Hamlib
+// icom_set_vfo(RIG_VFO_MEM)); with a 1- or 2-byte BCD channel it selects the
+// channel (icom_set_mem).
+
+// EncodeMemChannel encodes a memory channel number the way icom_set_mem does:
+// 1 BCD byte below 100, 2 big-endian BCD bytes from 100 up (edges/call).
+func EncodeMemChannel(ch int) ([]byte, error) {
+	if ch < 0 || ch > 9999 {
+		return nil, ErrBCDRange
+	}
+	if ch < 100 {
+		return ToBCDBE(uint64(ch), 2)
+	}
+	return ToBCDBE(uint64(ch), 4)
+}
+
+// OffsetBytesIC910 is the repeater-offset field length (Hamlib OFFS_LEN): 3
+// little-endian BCD bytes counting 100 Hz units (600 kHz -> 00 60 00).
+const OffsetBytesIC910 = 3

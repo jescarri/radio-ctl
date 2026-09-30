@@ -1,181 +1,89 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rigctlclient"
 )
 
-// version is the client identity reported by --version / \client_version.
-const version = "rigctl-golang 0.1.0 (radio-ctl)"
+const version = "rigctl-golang 0.2.0 (radio-ctl)"
 
-// options holds the parsed rigctl command-line options.
 type options struct {
 	endpoint string
-	model    string
-	baud     string
-	civAddr  string
 	timeout  time.Duration
-	verbose  int
+	vfoMode  bool
 	quiet    bool
 	help     bool
 	showVer  bool
 	stdin    bool
 }
 
-func defaultOptions() options {
-	return options{endpoint: "localhost:4532", timeout: 5 * time.Second}
-}
-
-// arity returns the number of arguments a command consumes (upstream rigctl
-// cmd_args). Variable-arity commands return the minimum; run() then greedily
-// consumes up to maxArgs. A nil map entry means "unknown to the client" and is
-// sent with zero args (the server rejects with EINVAL if it needs more).
-var arity = map[string][2]int{ // [min, max]
-	"f": {0, 0}, "F": {1, 1},
-	"m": {0, 0}, "M": {1, 2},
-	"v": {0, 0}, "V": {0, 1},
-	"j": {0, 0}, "J": {1, 1},
-	"z": {0, 0}, "Z": {1, 1},
-	"s": {0, 0}, "S": {1, 2},
-	"i": {0, 0}, "I": {1, 1},
-	"x": {0, 0}, "X": {1, 2},
-	"a": {0, 0}, "A": {1, 1},
-	"n": {0, 0}, "N": {1, 1},
-	"l": {1, 1}, "L": {2, 2},
-	"u": {1, 1}, "U": {2, 2},
-	"g": {1, 2}, "G": {1, 1},
-	"r": {0, 0}, "R": {1, 1},
-	"o": {0, 0}, "O": {1, 1},
-	"c": {0, 0}, "C": {1, 1},
-	"d": {0, 0}, "D": {1, 1},
-	"e": {0, 0}, "E": {1, 1},
-	"h": {0, 0}, "H": {1, 2},
-	"y": {0, 0}, "Y": {1, 1},
-	"b": {1, 8},
-	"t": {1, 1}, "T": {1, 1}, // dcd / ptt (parity: T = set_ptt)
-	"*": {0, 0},
-}
-
-// longNameArity maps long command names to their [min,max] arg counts.
-var longNameArity = map[string][2]int{
-	"get_freq": {0, 0}, "set_freq": {1, 1},
-	"get_mode": {0, 0}, "set_mode": {1, 2},
-	"get_vfo": {0, 0}, "set_vfo": {0, 1},
-	"get_rit": {0, 0}, "set_rit": {1, 1},
-	"get_xit": {0, 0}, "set_xit": {1, 1},
-	"get_split_vfo": {0, 0}, "set_split_vfo": {1, 2},
-	"get_split_freq": {0, 0}, "set_split_freq": {1, 1},
-	"get_split_mode": {0, 0}, "set_split_mode": {1, 2},
-	"get_trn": {0, 0}, "set_trn": {1, 1},
-	"get_ts": {0, 0}, "set_ts": {1, 1},
-	"get_level": {1, 1}, "set_level": {2, 2},
-	"get_func": {1, 1}, "set_func": {2, 2},
-	"scan": {1, 2}, "vfo_op": {1, 1},
-	"get_rptr_shift": {0, 0}, "set_rptr_shift": {1, 1},
-	"get_rptr_offs": {0, 0}, "set_rptr_offs": {1, 1},
-	"get_ctcss_tone": {0, 0}, "set_ctcss_tone": {1, 1},
-	"get_dcs_code": {0, 0}, "set_dcs_code": {1, 1},
-	"get_mem": {0, 0}, "set_mem": {1, 1},
-	"get_channel": {0, 0}, "set_channel": {1, 2},
-	"get_ant": {0, 0}, "set_ant": {1, 1},
-	"send_morse": {1, 8},
-	"get_dcd": {0, 0}, "set_ptt": {1, 1},
-	"reset": {0, 0},
-}
-
-// argCount returns [min,max] for a command token (short or long).
-func argCount(tok string) [2]int {
-	if a, ok := arity[tok]; ok {
-		return a
-	}
-	if a, ok := longNameArity[tok]; ok {
-		return a
-	}
-	return [2]int{0, 0} // unknown: send bare; server decides.
-}
-
-// parseOptions splits args into options and the command token list. It stops at
-// the first non-option token (command start), matching upstream rigctl.
+// parseOptions reads rigctl-style options up to the first command token.
+// Model/speed/CI-V options are accepted for rigctl compatibility and ignored:
+// the daemon owns the radio link.
 func parseOptions(args []string) (options, []string, error) {
-	o := defaultOptions()
-	i := 0
-	for i < len(args) {
+	o := options{endpoint: "localhost:4532", timeout: 5 * time.Second}
+	value := func(i int, a string) (string, error) {
+		if k, v, ok := strings.Cut(a, "="); ok && strings.HasPrefix(k, "--") {
+			return v, nil
+		}
+		if i+1 >= len(args) {
+			return "", fmt.Errorf("%s requires an argument", a)
+		}
+		return args[i+1], nil
+	}
+	for i := 0; i < len(args); i++ {
 		a := args[i]
-		switch {
-		case a == "-h" || a == "--help":
+		name, _, hasEq := strings.Cut(a, "=")
+		switch name {
+		case "-h", "--help":
 			o.help = true
-			i++
-		case a == "-V" || a == "--version":
+		case "-V", "--version":
 			o.showVer = true
-			i++
-		case a == "-q" || a == "--quiet":
+		case "-q", "--quiet":
 			o.quiet = true
-			i++
-		case a == "-v" || a == "--verbose":
-			o.verbose++
-			i++
-		case a == "-":
+		case "-o", "--vfo":
+			o.vfoMode = true
+		case "-":
 			o.stdin = true
-			i++
-		case a == "-r" || a == "--rig-file":
-			if i+1 >= len(args) {
-				return o, nil, fmt.Errorf("%s requires an argument", a)
-			}
-			o.endpoint = args[i+1]
-			i += 2
-		case strings.HasPrefix(a, "--rig-file="):
-			o.endpoint = strings.TrimPrefix(a, "--rig-file=")
-			i++
-		case a == "-m" || a == "--model":
-			if i+1 >= len(args) {
-				return o, nil, fmt.Errorf("%s requires an argument", a)
-			}
-			o.model = args[i+1]
-			i += 2
-		case strings.HasPrefix(a, "--model="):
-			o.model = strings.TrimPrefix(a, "--model=")
-			i++
-		case a == "-s" || a == "--serial-speed":
-			if i+1 >= len(args) {
-				return o, nil, fmt.Errorf("%s requires an argument", a)
-			}
-			o.baud = args[i+1]
-			i += 2
-		case a == "-c" || a == "--civaddr":
-			if i+1 >= len(args) {
-				return o, nil, fmt.Errorf("%s requires an argument", a)
-			}
-			o.civAddr = args[i+1]
-			i += 2
-		case a == "--timeout":
-			if i+1 >= len(args) {
-				return o, nil, fmt.Errorf("%s requires an argument", a)
-			}
-			ms, err := strconv.Atoi(args[i+1])
+		case "-r", "--rig-file", "-m", "--model", "-s", "--serial-speed", "-c", "--civaddr", "--timeout":
+			v, err := value(i, a)
 			if err != nil {
-				return o, nil, fmt.Errorf("bad --timeout %q", args[i+1])
+				return o, nil, err
 			}
-			o.timeout = time.Duration(ms) * time.Millisecond
-			i += 2
+			if !hasEq {
+				i++
+			}
+			switch name {
+			case "-r", "--rig-file":
+				o.endpoint = v
+			case "--timeout":
+				ms, err := strconv.Atoi(v)
+				if err != nil || ms <= 0 {
+					return o, nil, fmt.Errorf("bad --timeout %q", v)
+				}
+				o.timeout = time.Duration(ms) * time.Millisecond
+			}
+		case "-v", "--verbose":
 		default:
-			// First non-option token begins the command list.
 			return o, args[i:], nil
 		}
 	}
 	return o, nil, nil
 }
 
-// Run executes the CLI: parses options, connects, sends each command, and writes
-// responses to stdout. It returns a process exit code (0 on success). This is
-// the testable core; main() just forwards os.Args.
-func Run(args []string, stdout io.Writer) int {
-	o, cmds, err := parseOptions(args)
+// Run is the CLI entry point; it returns the process exit code.
+func Run(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
+	o, tokens, err := parseOptions(args)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "rigctl: "+err.Error())
+		fmt.Fprintln(stderr, "rigctl-golang:", err)
 		return 2
 	}
 	if o.help {
@@ -186,118 +94,88 @@ func Run(args []string, stdout io.Writer) int {
 		fmt.Fprintln(stdout, version)
 		return 0
 	}
-	if len(cmds) == 0 && !o.stdin {
-		fmt.Fprintln(os.Stderr, "rigctl: no command given (see --help)")
+	var lines []string
+	if o.stdin {
+		sc := bufio.NewScanner(stdin)
+		var all []string
+		for sc.Scan() {
+			l := strings.TrimSpace(sc.Text())
+			if l == "" || strings.HasPrefix(l, "#") {
+				continue
+			}
+			all = append(all, strings.Fields(l)...)
+		}
+		tokens = append(tokens, all...)
+	}
+	if len(tokens) == 0 {
+		fmt.Fprintln(stderr, "rigctl-golang: no command given (see --help)")
 		return 2
 	}
-
-	c, err := Dial(o.endpoint, o.timeout)
+	if lines, err = splitCommands(tokens, o.vfoMode); err != nil {
+		fmt.Fprintln(stderr, "rigctl-golang:", err)
+		return 2
+	}
+	c, err := rigctlclient.Dial(o.endpoint, o.timeout)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "rigctl: connect %s: %v\n", o.endpoint, err)
+		fmt.Fprintf(stderr, "rigctl-golang: connect %s: %v\n", o.endpoint, err)
 		return 1
 	}
 	defer c.Close()
+	c.VFOMode = o.vfoMode
 
 	exit := 0
-	for _, cmd := range splitCommands(cmds) {
-		lines, serr := c.Send(cmd.line, o.timeout)
-		if serr != nil && len(lines) == 0 {
-			fmt.Fprintf(os.Stderr, "rigctl: %s: %v\n", cmd.line, serr)
-			exit = 1
-			continue
+	for _, l := range lines {
+		rep, err := c.Do(l)
+		if err != nil {
+			if errors.Is(err, rigctlclient.ErrUnknown) {
+				fmt.Fprintln(stderr, "rigctl-golang:", err)
+				exit = 2
+				continue
+			}
+			fmt.Fprintf(stderr, "rigctl-golang: %s: %v\n", l, err)
+			return 1
 		}
-		for _, l := range lines {
-			fmt.Fprintln(stdout, l)
+		for _, v := range rep.Values {
+			fmt.Fprintln(stdout, v)
 		}
-		if failed(lines) && !o.quiet {
+		if rep.Code != 0 {
+			if !o.quiet {
+				fmt.Fprintln(stderr, rep.Err())
+			}
 			exit = 1
 		}
 	}
 	return exit
 }
 
-// failed reports whether the final response line indicates an error (RPRT <0 or
-// ERR). OK / RPRT 0 are success.
-func failed(lines []string) bool {
-	if len(lines) == 0 {
-		return false
-	}
-	last := lines[len(lines)-1]
-	if last == "ERR" {
-		return true
-	}
-	if strings.HasPrefix(last, "RPRT ") {
-		code, err := strconv.Atoi(strings.TrimPrefix(last, "RPRT "))
-		if err != nil {
-			return false
-		}
-		return code < 0
-	}
-	return false
-}
+const helpText = `Usage: rigctl-golang [OPTION]... [COMMAND...] [-]
 
-// command is one parsed CLI command (token + args).
-type command struct {
-	line string
-}
-
-// splitCommands groups the flat token list into commands using the arity table.
-func splitCommands(tokens []string) []command {
-	var out []command
-	i := 0
-	for i < len(tokens) {
-		tok := tokens[i]
-		pair := argCount(tok)
-		min, max := pair[0], pair[1]
-		parts := []string{tok}
-		// Greedily consume up to `max` args while tokens remain and are not
-		// themselves a known command token (so "F 145 M USB" splits correctly).
-		for j := i + 1; j < len(tokens) && len(parts)-1 < max; j++ {
-			if isCommandToken(tokens[j]) {
-				break
-			}
-			parts = append(parts, tokens[j])
-			i = j
-		}
-		if len(parts)-1 < min {
-			// Not enough args: send what we have; the server will reject.
-		}
-		out = append(out, command{line: strings.Join(parts, " ")})
-		i++
-	}
-	return out
-}
-
-// isCommandToken reports whether a token is itself a known command (used to stop
-// greedy arg consumption at the next command boundary).
-func isCommandToken(tok string) bool {
-	if _, ok := arity[tok]; ok {
-		return true
-	}
-	if _, ok := longNameArity[tok]; ok {
-		return true
-	}
-	return false
-}
-
-const helpText = `Usage: rigctl-golang [OPTION]... [-m ID] [-r ENDPOINT] [-s BAUD] [COMMAND...|-]
-
-Send COMMANDs to a radio transceiver via the radio-ctl rigctld endpoint.
+Send rigctl COMMANDs to a rigctld endpoint (radio-ctl or Hamlib rigctld) and
+print the results like rigctl does.
 
 Options:
-  -r, --rig-file=ENDPOINT   TCP endpoint host:port (default localhost:4532)
-  -m, --model=ID            radio model number (informational; server is IC-910)
-  -s, --serial-speed=BAUD   serial speed (ignored for TCP endpoints)
-  -c, --civaddr=ID          CI-V address (informational)
-      --timeout=MS          per-command timeout in milliseconds (default 5000)
-  -v, --verbose             verbose mode (cumulative)
-  -q, --quiet               suppress error reporting
-  -                         read commands from standard input
-  -h, --help                display this help and exit
-  -V, --version             output version information and exit
+  -r, --rig-file=HOST:PORT  rigctld endpoint (default localhost:4532)
+  -o, --vfo                 the daemon runs in VFO mode (rigctld -o): give a
+                            VFO name after each command
+      --timeout=MS          per-command timeout (default 5000)
+  -q, --quiet               do not print error messages
+  -                         also read commands from standard input
+  -h, --help                show this help
+  -V, --version             show the version
+  -m, -s, -c                accepted for rigctl compatibility, ignored
 
-Examples:
-  rigctl-golang -r localhost:4532 f
-  rigctl-golang F 145000000 M USB
-  rigctl-golang set_freq 435000000 get_mode
+Commands use rigctl syntax: single letters (upper case sets, lower case gets)
+or long names, e.g.
+
+  rigctl-golang f m                      frequency and mode
+  rigctl-golang F 145500000 M USB        set_mode passband defaults to 0 (normal)
+  rigctl-golang l STRENGTH u TSQL        S-meter (dB rel. S9), tone squelch
+  rigctl-golang \dump_caps               capabilities
+  rigctl-golang M ?                      list valid modes
+
+Exit status: 0 success, 1 a command failed, 2 usage error.
 `
+
+func main() {
+	os.Exit(Run(os.Args[1:], os.Stdout, os.Stderr, os.Stdin))
+}

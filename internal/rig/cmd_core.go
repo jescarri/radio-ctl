@@ -1,198 +1,404 @@
 package rig
 
 import (
-	"errors"
-
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 )
 
-// GetFreq reads the operating frequency for vfo. On a transient wire failure or
-// short readback it falls back to the authoritative cache (T17/D8) so a flaky
-// 19200-baud link doesn't break the control surface; it only errors when there's
-// neither a live readback nor a cached value.
-func (r *Rig) GetFreq(vfo VFO) (uint64, error) {
-	if ack, resp, err := r.send(civ.C_RD_FREQ, civ.SNone, nil, true); ack && err == nil && len(resp) >= 5 {
-		f := civ.FromBCD(resp[:5])
-		r.setFreqCache(vfo, f)
-		return f, nil
-	}
-	if cached := r.freqOf(vfo); cached > 0 {
-		return cached, nil // fall back to authoritative cache
-	}
-	return 0, errors.New("rig: get_freq: no live readback and no cached frequency")
-}
+// --- VFO selection and targeting ------------------------------------------
 
-// SetFreq sets the operating frequency for vfo.
-// SetFreq sets the frequency for vfo. It applies the write to the cache
-// optimistically (D8) so UI/WS subscribers reflect it immediately, then rolls
-// back if the rig rejects the frame.
-func (r *Rig) SetFreq(vfo VFO, hz uint64) error {
-	data, err := civ.EncodeFreq(hz)
+// CurrentVFO returns the VFO last selected through CAT (VFOCurr when radio-ctl
+// has not selected one yet — the IC-910 cannot report it).
+func (r *Rig) CurrentVFO() VFO { return r.st.currentVFO() }
+
+// SetVFO selects a VFO, like Hamlib ic9700_set_vfo (the IC-910's set_vfo):
+// A/B select the VFO in the current band, Main/Sub select the band, MainA etc.
+// do both, MEM enters memory mode. In satellite mode A/B are translated to
+// Main/Sub and B is a silent no-op, as upstream.
+func (s *Session) SetVFO(v VFO) error {
+	if v == VFOCurr || v == VFORX {
+		return nil
+	}
+	v, err := s.resolve(v)
 	if err != nil {
 		return err
 	}
-	prev := r.freqOf(vfo)
-	r.setFreqCache(vfo, hz) // optimistic
-	ack, _, err := r.send(civ.C_SET_FREQ, civ.SNone, data, false)
-	if !ack || err != nil {
-		r.setFreqCache(vfo, prev) // rollback on NAK/error
-		return rigErr("set_freq", ack, err)
-	}
-	r.bus.Publish(StateChanged("freq", vfo))
-	return nil
-}
-
-// GetMode reads the operating mode and passband for vfo. Like GetFreq it falls
-// back to the authoritative cache on a transient wire failure or empty readback,
-// erroring only when there's neither a live readback nor a cached value.
-func (r *Rig) GetMode(vfo VFO) (civ.Mode, int, error) {
-	if ack, resp, err := r.send(civ.C_RD_MODE, civ.SNone, nil, true); ack && err == nil && len(resp) > 0 {
-		m := civ.DecodeMode(resp[0], r.modeQuirk())
-		pb := -1
-		if len(resp) > 1 {
-			pb = int(resp[1])
+	sel := func(sub byte) error { return s.set("set_vfo", civ.C_SET_VFO, int(sub), nil) }
+	switch v {
+	case VFOA:
+		err = sel(civ.S_VFO_A)
+	case VFOB:
+		err = sel(civ.S_VFO_B)
+	case VFOMain, VFOMainA, VFOMainB:
+		if err = sel(civ.S_VFO_MAIN); err == nil && v != VFOMain {
+			if v == VFOMainA {
+				err = sel(civ.S_VFO_A)
+			} else {
+				err = sel(civ.S_VFO_B)
+			}
 		}
-		r.setModeCache(vfo, m, pb)
-		return m, pb, nil
+	case VFOSub, VFOSubA, VFOSubB:
+		if err = sel(civ.S_VFO_SUB); err == nil && v != VFOSub {
+			if v == VFOSubA {
+				err = sel(civ.S_VFO_A)
+			} else {
+				err = sel(civ.S_VFO_B)
+			}
+		}
+	case VFOMem:
+		err = s.set("set_vfo", civ.C_SET_MEM, civ.SNone, nil)
+	default:
+		return errf(EINVAL, "set_vfo", "VFO %q not supported by the IC-910", v.String())
 	}
-	if m, pb, ok := r.modeCached(vfo); ok {
-		return m, pb, nil // fall back to authoritative cache
+	if err != nil {
+		return err
 	}
-	return 0, -1, errors.New("rig: get_mode: no live readback and no cached mode")
-}
-
-// modeQuirk returns the D5 firmware-flag state under lock.
-func (r *Rig) modeQuirk() bool {
-	r.capsMu.RLock()
-	defer r.capsMu.RUnlock()
-	return r.caps.ModeMapQuirk
-}
-
-// SetMode sets the operating mode (and passband when pb != civ.PassbandOmit),
-// applied optimistically with rollback on rejection (D8).
-func (r *Rig) SetMode(vfo VFO, m civ.Mode, pb int) error {
-	mb := civ.EncodeMode(m, r.modeQuirk())
-	var data []byte
-	if pb != civ.PassbandOmit && pb >= 0 {
-		data = []byte{byte(pb)}
-	}
-	prevM, prevPB := r.modeOf(vfo)
-	r.setModeCache(vfo, m, pb) // optimistic
-	ack, _, err := r.send(civ.C_SET_MODE, int(mb), data, false)
-	if !ack || err != nil {
-		r.setModeCache(vfo, prevM, prevPB) // rollback on NAK/error
-		return rigErr("set_mode", ack, err)
-	}
-	r.bus.Publish(StateChanged("mode", vfo))
+	s.r.st.setCurrent(v)
+	s.r.bus.Publish(Event{Kind: EventVFO, VFO: s.r.st.key(v), Text: v.String(), Source: "cat"})
 	return nil
 }
 
-// GetVFO returns the currently active VFO (authoritatively tracked; the IC-910
-// has no direct read-VFO CI-V command).
-func (r *Rig) GetVFO() (VFO, error) {
-	r.st.mu.RLock()
-	defer r.st.mu.RUnlock()
-	return r.st.activeVFO, nil
+// fixup resolves symbolic VFOs. In Hamlib mode it is vfo_fixup for a rig
+// with both A/B and Main/Sub VFOs (VFO_HAS_MAIN_SUB_A_B_ONLY): A and Main
+// become VFO A, B and Sub become VFO B, TX follows split/satmode. SetVFO then
+// turns A/B back into Main/Sub while satellite mode is on (ic9700_set_vfo).
+func (s *Session) fixup(v VFO) VFO {
+	switch v {
+	case VFOOther:
+		return otherVFO(s.r.st.currentVFO())
+	case VFOTX:
+		return s.txVFO()
+	}
+	if !s.hamlibVFO {
+		return v
+	}
+	switch v {
+	case VFONone:
+		return VFOA
+	case VFOA, VFOMain:
+		return VFOA
+	case VFOB, VFOSub:
+		return VFOB
+	}
+	return v
 }
 
-// SetVFO selects the active VFO. VFOMem is entered via C_SET_MEM and is not a
-// valid argument here.
-func (r *Rig) SetVFO(v VFO) error {
-	sub, ok := v.vfoSub()
-	if !ok {
-		return ErrNotImplemented
+func otherVFO(v VFO) VFO {
+	switch v {
+	case VFOA:
+		return VFOB
+	case VFOB:
+		return VFOA
+	case VFOSub, VFOSubA, VFOSubB:
+		return VFOMain
 	}
-	ack, _, err := r.send(civ.C_SET_VFO, int(sub), nil, false)
-	if !ack || err != nil {
-		return rigErr("set_vfo", ack, err)
+	return VFOSub
+}
+
+// txVFO is the VFO a split transmission uses: SUB in satellite mode (Hamlib
+// icom_set_split_freq), else the TX VFO given to set_split_vfo, else the
+// "other" VFO.
+func (s *Session) txVFO() VFO {
+	if s.r.st.satmodeCached() {
+		return VFOSub
 	}
-	r.st.mu.Lock()
-	r.st.activeVFO = v
-	r.st.mu.Unlock()
-	r.bus.Publish(StateChanged("vfo", v))
+	s.r.st.mu.RLock()
+	tx := s.r.st.txVFO
+	s.r.st.mu.RUnlock()
+	if tx != VFONone && tx != VFOCurr && tx != VFOTX {
+		return tx
+	}
+	return otherVFO(s.r.st.currentVFO())
+}
+
+// resolve applies fixup and then the satellite-mode translation of
+// ic9700_set_vfo (A -> Main, B -> Sub; other A/B forms are invalid).
+func (s *Session) resolve(v VFO) (VFO, error) {
+	v = s.fixup(v)
+	if s.r.st.satmodeCached() {
+		switch v {
+		case VFOMain, VFOSub, VFOCurr, VFOMem:
+		case VFOA:
+			v = VFOMain
+		case VFOB:
+			v = VFOSub
+		default:
+			return v, errf(EINVAL, "set_vfo", "%s not selectable in satellite mode", v)
+		}
+	}
+	return v, nil
+}
+
+// onVFO runs fn with v selected, the way rig.c does it for a rig without
+// targetable VFOs: when v is not the current VFO, select it, run fn, and
+// select the previous VFO again. When the current VFO is unknown there is
+// nothing to restore and v stays selected.
+func (s *Session) onVFO(v VFO, fn func(eff VFO) error) error {
+	if v != VFOCurr && v != VFONone {
+		var err error
+		if v, err = s.resolve(v); err != nil {
+			return err
+		}
+	}
+	cur := s.r.st.currentVFO()
+	if v == VFOCurr || v == VFONone || v == cur {
+		return fn(cur)
+	}
+	if err := s.SetVFO(v); err != nil {
+		return err
+	}
+	err := fn(v)
+	if cur != VFOCurr {
+		if rerr := s.SetVFO(cur); err == nil {
+			err = rerr
+		}
+	}
+	return err
+}
+
+// --- frequency --------------------------------------------------------------
+
+// GetFreq reads the frequency of v (icom_get_freq, C_RD_FREQ 0x03).
+func (s *Session) GetFreq(v VFO) (uint64, error) {
+	var hz uint64
+	err := s.onVFO(v, func(eff VFO) error {
+		p, err := s.query("get_freq", civ.C_RD_FREQ, civ.SNone, 5)
+		if err != nil {
+			return err
+		}
+		hz = civ.FromBCD(p[:5])
+		s.r.st.setFreq(eff, hz)
+		return nil
+	})
+	return hz, err
+}
+
+// SetFreq sets the frequency of v (icom_set_freq, C_SET_FREQ 0x05, 5 BCD
+// bytes). The radio NAKs frequencies outside its bands.
+func (s *Session) SetFreq(v VFO, hz uint64) error {
+	data, err := civ.EncodeFreq(hz)
+	if err != nil {
+		return errf(EINVAL, "set_freq", "%d Hz out of range", hz)
+	}
+	return s.onVFO(v, func(eff VFO) error {
+		err := s.set("set_freq", civ.C_SET_FREQ, civ.SNone, data)
+		if CodeOf(err) == ERJCTED {
+			err = s.retryAcrossBands(hz, data, err)
+		}
+		if err != nil {
+			return err
+		}
+		s.r.st.setFreq(eff, hz)
+		s.r.bus.Publish(Event{Kind: EventFreq, VFO: s.r.st.key(eff), Hz: hz, Source: "cat"})
+		return nil
+	})
+}
+
+// retryAcrossBands is icom_set_freq's recovery for rigs with two receivers on
+// different bands: the IC-910 refuses a frequency on the band the other
+// receiver occupies, so when the requested frequency changes band
+// (icom_band_changing: floor(f/1e8) differs) MAIN and SUB are exchanged and
+// the frequency is set again; if that fails too, the exchange is undone.
+func (s *Session) retryAcrossBands(hz uint64, data []byte, orig error) error {
+	p, err := s.query("set_freq", civ.C_RD_FREQ, civ.SNone, 5)
+	if err != nil || civ.FromBCD(p[:5])/100_000_000 == hz/100_000_000 {
+		return orig
+	}
+	if err := s.set("set_freq", civ.C_SET_VFO, civ.S_VFO_XCHG, nil); err != nil {
+		return orig
+	}
+	if err := s.set("set_freq", civ.C_SET_FREQ, civ.SNone, data); err != nil {
+		_ = s.set("set_freq", civ.C_SET_VFO, civ.S_VFO_XCHG, nil)
+		return err
+	}
+	s.r.st.swapBands()
+	s.r.bus.Publish(Event{Kind: EventVFO, VFO: s.r.st.key(VFOCurr), Text: "XCHG", Source: "cat"})
 	return nil
 }
 
-// XCHG exchanges the MAIN and SUB VFOs.
-func (r *Rig) XCHG() error {
-	ack, _, err := r.send(civ.C_SET_VFO, int(civ.S_VFO_XCHG), nil, false)
-	if !ack || err != nil {
-		return rigErr("xchg", ack, err)
-	}
-	r.st.mu.Lock()
-	switch r.st.activeVFO {
-	case VFOMain:
-		r.st.activeVFO = VFOSub
-	case VFOSub:
-		r.st.activeVFO = VFOMain
-	}
-	r.st.mu.Unlock()
-	r.bus.Publish(StateChanged("vfo", 0))
-	return nil
+// --- mode -------------------------------------------------------------------
+
+// GetMode reads mode and passband of v (icom_get_mode, C_RD_MODE 0x04).
+func (s *Session) GetMode(v VFO) (Mode, int, error) {
+	m, w := ModeNone, 0
+	err := s.onVFO(v, func(eff VFO) error {
+		var err error
+		m, w, err = s.readMode(eff)
+		return err
+	})
+	return m, w, err
 }
 
-// SetPTT keys or unkeys the transmitter, gated by the active PTTPolicy. A
-// blocked decision returns ErrPTTBlocked without touching the wire or cache.
-func (r *Rig) SetPTT(on bool) error {
-	d := r.pttPol.Decide(on)
-	if !d.Allow {
-		return &ErrPTTBlocked{Reason: d.Reason}
+func (s *Session) readMode(eff VFO) (Mode, int, error) {
+	p, err := s.query("get_mode", civ.C_RD_MODE, civ.SNone, 1)
+	if err != nil {
+		return ModeNone, 0, err
+	}
+	m := civ.DecodeMode(p[0], s.r.quirk)
+	filter := byte(0)
+	if len(p) > 1 {
+		filter = p[1]
+	}
+	w := widthForFilter(m, filter)
+	s.r.st.setMode(eff, m, w)
+	return m, w, nil
+}
+
+// wireMode reports whether m is a mode byte the IC-910 accepts.
+func (r *Rig) wireMode(m Mode) bool {
+	switch m {
+	case civ.ModeLSB, civ.ModeUSB, civ.ModeCW, civ.ModeFM:
+		return true
+	case civ.ModeRTTY:
+		return r.quirk
+	}
+	return false
+}
+
+// SetMode sets the mode and passband of v following rig_set_mode +
+// icom_set_mode:
+//   - width PassbandNormal (0) omits the filter byte (radio default filter);
+//   - width PassbandNoChange (-1) keeps the current filter, and is a no-op
+//     when the mode is already m;
+//   - m == ModeNone keeps the current mode and only changes the width;
+//   - while transmitting the request is silently ignored, like upstream.
+func (s *Session) SetMode(v VFO, m Mode, width int) error {
+	if s.r.st.pttCached() {
+		return nil
+	}
+	return s.onVFO(v, func(eff VFO) error {
+		var curM Mode = ModeNone
+		curW := 0
+		if m == ModeNone || width == PassbandNoChange {
+			var err error
+			if curM, curW, err = s.readMode(eff); err != nil {
+				return err
+			}
+			if m == ModeNone {
+				m = curM
+			}
+			if width == PassbandNoChange && m == curM {
+				return nil
+			}
+		}
+		if !s.r.wireMode(m) {
+			return errf(EINVAL, "set_mode", "mode %q not supported by the IC-910", ModeName(m))
+		}
+		var data []byte
+		switch {
+		case width == PassbandNoChange:
+			if curW != 0 && curW < PassbandNormalFor(curM) {
+				data = []byte{civ.PD_NARROW_2}
+			} else {
+				data = []byte{1}
+			}
+		default:
+			if f := filterForWidth(m, width); f != 0 {
+				data = []byte{f}
+			}
+		}
+		if err := s.set("set_mode", civ.C_SET_MODE, int(civ.EncodeMode(m, s.r.quirk)), data); err != nil {
+			return err
+		}
+		w := PassbandNormalFor(m)
+		if len(data) == 1 {
+			w = widthForFilter(m, data[0])
+		}
+		s.r.st.setMode(eff, m, w)
+		s.r.bus.Publish(Event{Kind: EventMode, VFO: s.r.st.key(eff), Mode: ModeName(m), Width: w, Source: "cat"})
+		return nil
+	})
+}
+
+// --- PTT / DCD ----------------------------------------------------------------
+
+// GetPTT reads the transmit state (icom_get_ptt, C_CTL_PTT 0x1C 00 query).
+func (s *Session) GetPTT() (bool, error) {
+	p, err := s.query("get_ptt", civ.C_CTL_PTT, civ.S_PTT, 1)
+	if err != nil {
+		return false, err
+	}
+	on := p[0] == 1
+	s.r.st.update(func(st *state) { st.ptt = on })
+	return on, nil
+}
+
+// SetPTT keys or unkeys the transmitter. Unless the daemon was started with
+// transmit explicitly enabled it is refused before anything reaches the wire
+// (and the transport's NoTransmitGuard refuses it again independently).
+func (s *Session) SetPTT(on bool) error {
+	if !s.r.allowTX {
+		return errf(ERJCTED, "set_ptt", "transmit is disabled on this daemon (start with --allow-transmit to enable)")
 	}
 	b := byte(0)
 	if on {
 		b = 1
 	}
-	ack, _, err := r.send(civ.C_CTL_PTT, int(civ.S_PTT), []byte{b}, false)
-	if !ack || err != nil {
-		return rigErr("set_ptt", ack, err)
+	if err := s.set("set_ptt", civ.C_CTL_PTT, civ.S_PTT, []byte{b}); err != nil {
+		return err
 	}
-	r.st.mu.Lock()
-	r.st.ptt = on
-	r.st.mu.Unlock()
-	r.bus.Publish(PTTEvent(on))
+	s.r.st.update(func(st *state) { st.ptt = on })
+	s.r.bus.Publish(Event{Kind: EventPTT, On: ptrB(on), Source: "cat"})
 	return nil
 }
 
-// GetPTT returns the last known PTT state (authoritatively tracked).
-func (r *Rig) GetPTT() (bool, error) {
-	r.st.mu.RLock()
-	defer r.st.mu.RUnlock()
-	return r.st.ptt, nil
+// GetDCD reads the squelch condition (icom_get_dcd, C_RD_SQSM 0x15 01).
+func (s *Session) GetDCD() (bool, error) {
+	p, err := s.query("get_dcd", civ.C_RD_SQSM, civ.S_METER_SQL, 1)
+	if err != nil {
+		return false, err
+	}
+	open := p[0] == 1
+	changed := false
+	s.r.st.update(func(st *state) { changed = st.dcd != open; st.dcd = open })
+	if changed {
+		s.r.bus.Publish(Event{Kind: EventDCD, On: ptrB(open), Source: "radio"})
+	}
+	return open, nil
 }
 
-// GetDCD reads the squelch condition as a data-carrier-detect flag.
-func (r *Rig) GetDCD() (bool, error) {
-	ack, resp, err := r.send(civ.C_RD_SQSM, int(civ.S_METER_SQL), nil, true)
-	if !ack || err != nil {
-		return false, rigErr("get_dcd", ack, err)
+// TransceiverID reads the CI-V address the radio reports (C_RD_TRXID 19 00).
+func (s *Session) TransceiverID() (byte, error) {
+	p, err := s.query("get_trx_id", civ.C_RD_TRXID, 0x00, 1)
+	if err != nil {
+		return 0, err
 	}
-	dcd := len(resp) > 0 && resp[0] == 1
-	r.st.mu.Lock()
-	r.st.dcd = dcd
-	r.st.mu.Unlock()
-	r.bus.Publish(DCDEvent(dcd))
-	return dcd, nil
+	return p[0], nil
 }
 
-// SetSplit sets the split/duplex mode.
-func (r *Rig) SetSplit(m SplitMode) error {
-	if !m.valid() {
-		return errors.New("rig: invalid split mode")
+// SendRaw sends a raw CI-V frame (rigctld send_cmd) and returns the complete
+// reply frame. The transport guards still apply, so a raw PTT or CW frame is
+// refused unless transmit is enabled.
+func (s *Session) SendRaw(frame []byte) ([]byte, error) {
+	if len(frame) < civ.ACKFrmLen || frame[0] != civ.PR || frame[len(frame)-1] != civ.FI {
+		return nil, errf(EINVAL, "send_cmd", "not a CI-V frame")
 	}
-	ack, _, err := r.send(civ.C_CTL_SPL, int(m), nil, false)
-	if !ack || err != nil {
-		return rigErr("set_split", ack, err)
+	if !s.r.allowTX && civ.IsTransmitFrame(frame) {
+		return nil, errf(ERJCTED, "send_cmd", "transmit is disabled on this daemon")
 	}
-	r.st.mu.Lock()
-	r.st.split = m
-	r.st.mu.Unlock()
-	r.bus.Publish(StateChanged("split", 0))
-	return nil
+	rep, err := s.r.tr.Transceive(frame)
+	if err != nil {
+		return nil, wireErr("send_cmd", err)
+	}
+	cmd := byte(civ.NAK)
+	if rep.ACK {
+		cmd = civ.ACK
+	}
+	if rep.Payload != nil {
+		cmd = frame[4]
+	}
+	out := []byte{civ.PR, civ.PR, frame[3], frame[2], cmd}
+	out = append(out, rep.Payload...)
+	return append(out, civ.FI), nil
 }
 
-// GetSplit returns the last split/duplex mode set.
-func (r *Rig) GetSplit() (SplitMode, error) {
-	r.st.mu.RLock()
-	defer r.st.mu.RUnlock()
-	return r.st.split, nil
+func (st *state) satmodeCached() bool {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.satmode
+}
+
+func (st *state) pttCached() bool {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.ptt
 }

@@ -28,10 +28,10 @@ var ErrBCDRange = errors.New("civ: frequency out of range for requested BCD digi
 
 // Frame describes one CI-V command before encoding.
 type Frame struct {
-	Addr byte  // Transceiver CI-V address (re_id).
-	Ctrl byte  // Control ID (CTRLID on half-duplex serial).
-	Cmd  byte  // Command byte (C_*).
-	Sub  *byte // Optional sub-command byte; nil when absent.
+	Addr byte   // Transceiver CI-V address (re_id).
+	Ctrl byte   // Control ID (CTRLID on half-duplex serial).
+	Cmd  byte   // Command byte (C_*).
+	Sub  *byte  // Optional sub-command byte; nil when absent.
 	Data []byte // Optional data payload after the sub-command.
 }
 
@@ -47,8 +47,31 @@ func BuildFrame(addr, ctrl, cmd byte, sub int, data []byte) []byte {
 	return append(out, FI)
 }
 
-// Note: there is no generic "parse a raw frame" helper in this package.
-// ICOM's half-duplex serial protocol is sequential (command frame, then ACK/NAK
-// byte, then optional data terminated by FI), and the sub-command vs data split
-// depends on the command — so response parsing lives in internal/transport,
-// where the expected shape is known.
+// Frame-level constants from Hamlib icom_defs.h.
+const (
+	BCASTID   = 0x00 // Broadcast address: radio-pushed (transceive) frames.
+	COL       = 0xFC // Bus collision marker.
+	ACKFrmLen = 6    // Length of an ACK/NAK reply frame: FE FE to from FB|FA FD.
+)
+
+// Header is the addressing part of a received CI-V frame.
+type Header struct {
+	To, From, Cmd byte
+}
+
+// SplitFrame validates a complete received frame (FE FE to from cmd … FD) and
+// returns its header plus the payload after the command byte (sub-command and
+// data, without the trailing FD). ok is false for anything that is not a
+// well-formed frame. The returned payload aliases frame.
+func SplitFrame(frame []byte) (h Header, payload []byte, ok bool) {
+	if len(frame) < ACKFrmLen || frame[0] != PR || frame[1] != PR || frame[len(frame)-1] != FI {
+		return Header{}, nil, false
+	}
+	return Header{To: frame[2], From: frame[3], Cmd: frame[4]}, frame[5 : len(frame)-1], true
+}
+
+// IsAsync reports whether a received frame is an unsolicited transceive
+// broadcast (addressed to BCASTID), per Hamlib icom_is_async_frame.
+func IsAsync(frame []byte) bool {
+	return len(frame) >= ACKFrmLen && frame[0] == PR && frame[2] == BCASTID
+}

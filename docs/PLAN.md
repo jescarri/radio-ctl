@@ -1,5 +1,14 @@
 # IC-910 CAT Control — Go API + rigctld + Web UI Plan
 
+> **2026-09-29 corrections (parity audit against Hamlib source and the live radio).**
+> Some statements below were wrong and are superseded by docs/COMMANDS.md and
+> docs/COMMISSIONING.md: successful get-commands are *not* followed by `RPRT 0`
+> (§1.5); Hamlib 4.x also uses `RPRT` (no `OK`/`ERR` legacy format exists, so
+> `--legacy-responses` was removed); on this IC-910 the RIT offset (`0x21`), meters
+> other than S/squelch, DCS and antenna select are not available over CAT (D1, D6, D7,
+> D9 are therefore limited to what the radio supports).
+
+
 Goal: a Go server that controls an ICOM IC-910(H) via CAT with full feature parity
 to `rigctl`, plus the features `rigctl`/Hamlib cannot reach, exposed through three
 surfaces:

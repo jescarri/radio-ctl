@@ -79,3 +79,16 @@ func FromBCDBE(b []byte) uint64 {
 	}
 	return v
 }
+
+// EncodeLevel encodes a 0..255 control value as the 2-byte big-endian BCD
+// field Icom level commands use (Hamlib to_bcd_be(val, 4)): 128 -> 01 28.
+func EncodeLevel(v int) ([]byte, error) {
+	if v < 0 || v > 9999 {
+		return nil, ErrBCDRange
+	}
+	return ToBCDBE(uint64(v), 4)
+}
+
+// DecodeLevel decodes a big-endian BCD level field of any length (Hamlib
+// from_bcd_be(buf, len*2)).
+func DecodeLevel(b []byte) int { return int(FromBCDBE(b)) }

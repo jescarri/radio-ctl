@@ -5,145 +5,130 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rigctld"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/transport"
 )
 
-// startRigctld spins up the real rigctld server over a FakeRig-backed Rig on a
-// random port and returns its host:port.
-func startRigctld(t *testing.T) string {
+// startDaemon runs the real rigctld server over FakeRig on a random port.
+func startDaemon(t *testing.T, cfg rigctld.Config) (string, *transport.FakeRig) {
 	t.Helper()
-	fr := transport.NewFakeRig()
-	r, err := rig.New(rig.Config{Transport: fr})
+	f := transport.NewFakeRig()
+	link := transport.NewFakeLink(f, transport.LinkConfig{Guard: transport.NoTransmitGuard, Timeout: 300 * time.Millisecond})
+	r, err := rig.New(rig.Config{Transport: link})
 	if err != nil {
-		t.Fatalf("rig.New: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = r.Close() })
-
-	srv := rigctld.New(r, r, rigctld.Config{})
+	if err := r.Open(false); err != nil {
+		t.Fatal(err)
+	}
+	srv := rigctld.New(r, cfg)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
 	go srv.Serve(ln)
-	t.Cleanup(func() { _ = srv.Close() })
-	return ln.Addr().String()
+	t.Cleanup(func() { srv.Close(); r.Close() })
+	return ln.Addr().String(), f
 }
 
-// runCLI runs the CLI core against endpoint and returns stdout.
-func runCLI(t *testing.T, endpoint string, args ...string) (string, int) {
+func runCLI(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
-	full := append([]string{"-r", endpoint}, args...)
-	var out bytes.Buffer
-	code := Run(full, &out)
-	return out.String(), code
+	var out, errb bytes.Buffer
+	code := Run(args, &out, &errb, strings.NewReader(""))
+	return out.String(), errb.String(), code
 }
 
-// TestConformanceGetCommands drives read commands through the CLI and checks the
-// response shapes (value line + RPRT 0 terminator).
-func TestConformanceGetCommands(t *testing.T) {
-	ep := startRigctld(t)
+func TestGetsPrintPlainValues(t *testing.T) {
+	ep, _ := startDaemon(t, rigctld.Config{})
+	out, errs, code := runCLI(t, "-r", ep, "f", "m", "l", "AF", "\\get_ctcss_tone", "s")
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d stderr %q", code, errs)
+	}
+	if out != "146940000\nFM\n15000\n0.188235\n885\n0\nNone\n" {
+		t.Fatalf("stdout %q", out)
+	}
+}
 
-	out, code := runCLI(t, ep, "f")
+func TestSetsAndDefaults(t *testing.T) {
+	ep, f := startDaemon(t, rigctld.Config{})
+	// "M USB" gets passband 0; the following "f" is not swallowed.
+	out, errs, code := runCLI(t, "-r", ep, "F", "145500000", "M", "USB", "f", "m")
 	if code != 0 {
-		t.Fatalf("get_freq exit=%d out=%q", code, out)
+		t.Fatalf("code %d stderr %q", code, errs)
 	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 2 || lines[1] != "RPRT 0" {
-		t.Fatalf("get_freq = %q, want <hz> + RPRT 0", out)
+	if out != "145500000\nUSB\n2300\n" {
+		t.Fatalf("stdout %q", out)
 	}
-
-	out, code = runCLI(t, ep, "m")
-	if code != 0 {
-		t.Fatalf("get_mode exit=%d out=%q", code, out)
-	}
-	lines = strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 2 || lines[1] != "RPRT 0" {
-		t.Fatalf("get_mode = %q", out)
+	if v := f.Current(); v.Freq != 145_500_000 {
+		t.Fatalf("radio %+v", v)
 	}
 }
 
-// TestConformanceSetGetRoundTrip sets freq+mode via the CLI and reads them back.
-func TestConformanceSetGetRoundTrip(t *testing.T) {
-	ep := startRigctld(t)
-
-	if out, code := runCLI(t, ep, "F", "146000000"); code != 0 || !strings.Contains(out, "RPRT 0") {
-		t.Fatalf("set_freq = %q (exit %d)", out, code)
+func TestErrorsAndExitCodes(t *testing.T) {
+	ep, f := startDaemon(t, rigctld.Config{})
+	_, errs, code := runCLI(t, "-r", ep, "T", "1")
+	if code != 1 || !strings.Contains(errs, "set_ptt: error = Command rejected by the rig") {
+		t.Fatalf("code %d stderr %q", code, errs)
 	}
-	if out, code := runCLI(t, ep, "M", "USB"); code != 0 || !strings.Contains(out, "RPRT 0") {
-		t.Fatalf("set_mode = %q (exit %d)", out, code)
-	}
-
-	out, _ := runCLI(t, ep, "f")
-	if !strings.Contains(out, "146000000") {
-		t.Fatalf("freq round-trip missing 146000000: %q", out)
-	}
-	out, _ = runCLI(t, ep, "m")
-	if !strings.Contains(out, "USB") {
-		t.Fatalf("mode round-trip missing USB: %q", out)
-	}
-}
-
-// TestConformanceMultiCommand verifies the CLI splits a multi-command line using
-// the arity table ("F <hz> M <mode>" -> two commands).
-func TestConformanceMultiCommand(t *testing.T) {
-	ep := startRigctld(t)
-
-	out, code := runCLI(t, ep, "F", "435000000", "M", "FM")
-	if code != 0 {
-		t.Fatalf("multi exit=%d out=%q", code, out)
-	}
-	// Two commands -> two RPRT 0 terminators.
-	if n := strings.Count(out, "RPRT 0"); n != 2 {
-		t.Fatalf("expected 2 RPRT 0 lines, got %d: %q", n, out)
-	}
-}
-
-// TestConformanceError reports a non-zero exit when the server rejects (e.g. an
-// unsupported op returns ENIMPL).
-func TestConformanceError(t *testing.T) {
-	ep := startRigctld(t)
-
-	// set_bank is unsupported on IC-910 -> RPRT -4, and the CLI should exit non-zero.
-	out, code := runCLI(t, ep, "B", "1")
-	if !strings.Contains(out, "RPRT -4") {
-		t.Fatalf("set_bank = %q, want RPRT -4", out)
-	}
-	if code == 0 {
-		t.Fatalf("expected non-zero exit on error response")
-	}
-}
-
-// TestCLIHelpAndVersion checks the no-network paths.
-func TestCLIHelpAndVersion(t *testing.T) {
-	var out bytes.Buffer
-	if code := Run([]string{"--help"}, &out); code != 0 || !strings.Contains(out.String(), "Usage:") {
-		t.Fatalf("--help = %d %q", code, out.String())
-	}
-	out.Reset()
-	if code := Run([]string{"--version"}, &out); code != 0 || !strings.Contains(out.String(), "rigctl-golang") {
-		t.Fatalf("--version = %d %q", code, out.String())
-	}
-}
-
-// TestClientTerminatorDetection pins the client's response-terminator logic.
-func TestClientTerminatorDetection(t *testing.T) {
-	cases := []struct {
-		line string
-		want bool
-	}{
-		{"RPRT 0", true},
-		{"RPRT -4", true},
-		{"OK", true},
-		{"ERR", true},
-		{"145000000", false}, // value line, not a terminator
-		{"USB", false},
-	}
-	for _, c := range cases {
-		if got := isTerminator(c.line); got != c.want {
-			t.Errorf("isTerminator(%q) = %v, want %v", c.line, got, c.want)
+	f.Snapshot(func(f *transport.FakeRig) {
+		if f.PTT {
+			t.Fatal("radio keyed")
 		}
+	})
+	if _, _, code := runCLI(t, "-r", ep, "nosuch"); code != 2 {
+		t.Fatalf("unknown command exit %d", code)
+	}
+	if _, errs, code := runCLI(t, "-r", ep, "F"); code != 2 || !strings.Contains(errs, "needs 1 argument") {
+		t.Fatalf("missing arg: %d %q", code, errs)
+	}
+}
+
+func TestListingsAndLongOutput(t *testing.T) {
+	ep, _ := startDaemon(t, rigctld.Config{})
+	out, _, code := runCLI(t, "-r", ep, "M", "?", "\\get_vfo_list", "\\get_mode_bandwidths", "FM")
+	if code != 0 {
+		t.Fatal(code)
+	}
+	for _, want := range []string{" CW USB LSB FM", "VFOA VFOB SubA SubB MainA MainB Sub Main MEM ", "Wide=0Hz"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+	out, _, _ = runCLI(t, "-r", ep, "\\chk_vfo", "\\dump_state")
+	if !strings.HasPrefix(out, "0\n1\n3044\n") || !strings.Contains(out, "done") {
+		t.Fatalf("dump_state via CLI: %q", out[:min(len(out), 80)])
+	}
+}
+
+func TestVFOModeAndStdin(t *testing.T) {
+	ep, _ := startDaemon(t, rigctld.Config{VFOMode: true})
+	var out, errb bytes.Buffer
+	code := Run([]string{"-r", ep, "-o", "-"}, &out, &errb, strings.NewReader("# comment\nf Main\nF Sub 145300000\nf Sub\n"))
+	if code != 0 || out.String() != "146940000\n145300000\n" {
+		t.Fatalf("code %d out %q err %q", code, out.String(), errb.String())
+	}
+}
+
+func TestSplitCommands(t *testing.T) {
+	got, err := splitCommands([]string{"F", "145000000", "M", "USB", "f", "L", "AF", "0.5", "g", "MEM", "\\get_level", "SQL"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"F 145000000", "M USB 0", "f", "L AF 0.5", "g MEM 0", "\\get_level SQL"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestOptions(t *testing.T) {
+	o, cmds, err := parseOptions([]string{"-m", "3044", "--rig-file=h:1", "--timeout", "250", "-o", "f"})
+	if err != nil || o.endpoint != "h:1" || o.timeout != 250*time.Millisecond || !o.vfoMode || len(cmds) != 1 {
+		t.Fatalf("%+v %v %v", o, cmds, err)
+	}
+	if out, _, code := runCLI(t, "--version"); code != 0 || !strings.Contains(out, "rigctl-golang") {
+		t.Fatal("version")
 	}
 }

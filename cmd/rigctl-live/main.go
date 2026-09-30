@@ -14,13 +14,14 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
-	"net"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rigctlclient"
 )
 
 func main() {
@@ -46,13 +47,12 @@ func main() {
 	}
 
 	// --- rigctld command channel (control) --------------------------------
-	rigConn, err := net.DialTimeout("tcp", *rigAddr, time.Duration(*timeout)*time.Millisecond)
+	rigc, err := rigctlclient.Dial(*rigAddr, time.Duration(*timeout)*time.Millisecond)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "rigctl-live: connect %s: %v (is the daemon running?)\n", *rigAddr, err)
 		os.Exit(1)
 	}
-	rigReader := bufio.NewReaderSize(rigConn, 4096)
-	defer rigConn.Close()
+	defer rigc.Close()
 
 	// --- WebSocket live view (observation) --------------------------------
 	done := make(chan struct{})
@@ -65,12 +65,12 @@ func main() {
 		}
 		defer conn.Close()
 		for {
-			_, msg, rerr := conn.ReadMessage()
+			_, _, rerr := conn.ReadMessage()
 			if rerr != nil {
 				print("[ws]", "closed")
 				return
 			}
-			print("[ws]", strings.TrimSpace(string(msg)))
+			//print("[ws]", strings.TrimSpace(string(msg)))
 		}
 	}()
 
@@ -92,17 +92,8 @@ func main() {
 			continue
 		}
 
-		rigConn.SetReadDeadline(time.Now().Add(time.Duration(*timeout) * time.Millisecond))
-		if _, werr := rigConn.Write([]byte(line + "\n")); werr != nil {
-			fmt.Fprintf(os.Stderr, "rigctl-live: send: %v\n", werr)
-			continue
-		}
-		lines, rerr := readResponse(rigReader)
-		for _, l := range lines {
+		for _, l := range execute(rigc, line) {
 			print("[rig]", l)
-		}
-		if rerr != nil {
-			print("[rig]", "<read error: "+rerr.Error()+">")
 		}
 	}
 
@@ -113,57 +104,40 @@ func main() {
 	}
 }
 
-// readResponse reads one rigctld response block: value line(s) followed by
-// the exchange terminator. Hamlib's wire protocol ends every command with a
-// terminator line — `RPRT <code>` (modern), or `OK`/`ERR` (legacy 4.x) — and
-// never uses blank-line delimiters, so we stop at the terminator, not at a
-// blank line (which would block until the read deadline on every command).
-func readResponse(r *bufio.Reader) ([]string, error) {
-	var out []string
-	for {
-		l, err := r.ReadString('\n')
-		if len(l) > 0 {
-			out = append(out, strings.TrimRight(l, "\r\n"))
-		}
-		if err != nil {
-			return out, err
-		}
-		if isTerminator(out[len(out)-1]) {
-			return out, nil
-		}
+// execute sends one console line and renders the reply lines. Framing is
+// handled by rigctlclient (ERP-terminated requests), so gets that upstream
+// leaves unterminated never block the console.
+func execute(c *rigctlclient.Client, line string) []string {
+	rep, err := c.Do(line)
+	if err != nil {
+		return []string{"<" + err.Error() + ">"}
 	}
-}
-
-// isTerminator reports whether a response line ends the exchange: an RPRT code
-// (modern) or OK/ERR (legacy 4.x). Mirrors rigctl-golang's client.
-func isTerminator(line string) bool {
-	switch line {
-	case "OK", "ERR":
-		return true
+	out := append([]string(nil), rep.Values...)
+	if rep.Code != 0 {
+		out = append(out, rep.Err().Error())
+	} else if len(out) == 0 {
+		out = append(out, "OK")
 	}
-	return strings.HasPrefix(line, "RPRT ")
+	return out
 }
 
 func printHelp() {
-	fmt.Println(`Commands (sent over rigctld, upstream rigctl syntax):
-  f / F <hz>            get_freq / set_freq
-  m / M <mode> [pb]     get_mode / set_mode   (LSB USB CW FM)
-  v / V [vfo]           get_vfo / set_vfo     (MAIN SUB A B)
-  j / J <hz>            get_rit / set_rit
-  z / Z <hz>            get_xit / set_xit
-  c / C <tone>          get_ctcss_tone / set_ctcss_tone
-  d / D <code>          get_dcs_code / set_dcs_code
-  e / E <n>             get_mem / set_mem
-  y / Y <1|2>           get_ant / set_ant
-  t                     get_ptt   (read PTT state)
-  T <0|1>              set_ptt   (key PTT — gated by the daemon's policy)
-  *                     reset
+	fmt.Println(`Commands use rigctl syntax and go to the rigctld endpoint:
+  f / F <hz>             get_freq / set_freq
+  m / M <mode> <pb>      get_mode / set_mode   (LSB USB CW FM; pb 0 = normal)
+  V <vfo>                set_vfo               (VFOA VFOB Main Sub MEM …)
+  l <LEVEL> / L <LEVEL> <v>  levels (l ? lists them), e.g. l STRENGTH
+  u <FUNC> / U <FUNC> <0|1>  functions (u ? lists them), e.g. U TONE 1
+  c / C <tenths>         CTCSS tone, e.g. C 885 for 88.5 Hz
+  o / O <hz>, R <+|-|0>  repeater offset / shift
+  S <0|1> <vfo>          split (S 1 Sub turns on satellite mode on the IC-910)
+  E <n>, G <op>          memory channel, VFO/memory operation
+  t                      read PTT (setting PTT is refused unless the daemon allows transmit)
 
 Console:
-  help / ?              this help
-  quit / exit           leave (Ctrl-D also works)
+  help / ?               this help
+  quit / exit            leave (Ctrl-D also works)
 
-Responses end at the rigctld terminator line (RPRT/OK/ERR) — same framing as
-upstream rigctl. The live [ws] lines are pushed from the daemon's WebSocket
-stream — state changes made here or by any other client appear in real time.`)
+[ws] lines are the daemon's live event stream: changes made here, by other
+clients, or on the radio's front panel appear as they happen.`)
 }

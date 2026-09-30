@@ -1,118 +1,64 @@
 package main
 
 import (
-	"bufio"
-	"io"
 	"net"
+	"strings"
 	"testing"
+	"time"
+
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rigctlclient"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rigctld"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/transport"
 )
 
-// fakeServer pipes a canned rigctld response back at the reader, optionally
-// closing early to simulate a dead connection.
-func pipeReader(t *testing.T, response string, closeAfter bool) *bufio.Reader {
+func dialDaemon(t *testing.T) *rigctlclient.Client {
 	t.Helper()
-	client, server := net.Pipe()
-	t.Cleanup(func() { client.Close() })
-	go func() {
-		defer server.Close()
-		if response != "" {
-			io.WriteString(server, response)
-		}
-		if closeAfter {
-			server.Close()
-		}
-	}()
-	return bufio.NewReader(client)
-}
-
-func TestReadResponseModernRPRT(t *testing.T) {
-	r := pipeReader(t, "MAIN\nRPRT 0\n", false)
-	lines, err := readResponse(r)
+	f := transport.NewFakeRig()
+	link := transport.NewFakeLink(f, transport.LinkConfig{Guard: transport.NoTransmitGuard, Timeout: 300 * time.Millisecond})
+	r, err := rig.New(rig.Config{Transport: link})
 	if err != nil {
-		t.Fatalf("readResponse: %v", err)
+		t.Fatal(err)
 	}
-	want := []string{"MAIN", "RPRT 0"}
-	if len(lines) != len(want) {
-		t.Fatalf("lines = %q, want %q", lines, want)
-	}
-	for i := range want {
-		if lines[i] != want[i] {
-			t.Fatalf("lines[%d] = %q, want %q", i, lines[i], want[i])
-		}
-	}
-}
-
-func TestReadResponseMultiValueLines(t *testing.T) {
-	r := pipeReader(t, "FM\n1\nRPRT 0\n", false)
-	lines, err := readResponse(r)
+	srv := rigctld.New(r, rigctld.Config{})
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	go srv.Serve(ln)
+	c, err := rigctlclient.Dial(ln.Addr().String(), 2*time.Second)
 	if err != nil {
-		t.Fatalf("readResponse: %v", err)
+		t.Fatal(err)
 	}
-	want := []string{"FM", "1", "RPRT 0"}
-	if len(lines) != len(want) {
-		t.Fatalf("lines = %q, want %q", lines, want)
-	}
-	for i := range want {
-		if lines[i] != want[i] {
-			t.Fatalf("lines[%d] = %q, want %q", i, lines[i], want[i])
+	t.Cleanup(func() { c.Close(); srv.Close(); r.Close() })
+	return c
+}
+
+// Regression: the console used to wait for an RPRT line after every get, which
+// upstream-compatible rigctld never sends for a successful get.
+func TestExecuteGetDoesNotBlock(t *testing.T) {
+	c := dialDaemon(t)
+	done := make(chan []string, 1)
+	go func() { done <- execute(c, "f") }()
+	select {
+	case got := <-done:
+		if strings.Join(got, "|") != "146940000" {
+			t.Fatalf("got %q", got)
 		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("get_freq blocked the console")
 	}
 }
 
-func TestReadResponseLegacyOK(t *testing.T) {
-	r := pipeReader(t, "435000000\nOK\n", false)
-	lines, err := readResponse(r)
-	if err != nil {
-		t.Fatalf("readResponse: %v", err)
+func TestExecuteSetAndErrors(t *testing.T) {
+	c := dialDaemon(t)
+	if got := execute(c, "F 145500000"); strings.Join(got, "|") != "OK" {
+		t.Fatalf("set: %q", got)
 	}
-	want := []string{"435000000", "OK"}
-	if len(lines) != len(want) {
-		t.Fatalf("lines = %q, want %q", lines, want)
+	if got := execute(c, "m"); strings.Join(got, "|") != "FM|15000" {
+		t.Fatalf("mode: %q", got)
 	}
-	for i := range want {
-		if lines[i] != want[i] {
-			t.Fatalf("lines[%d] = %q, want %q", i, lines[i], want[i])
-		}
+	if got := execute(c, "T 1"); len(got) != 1 || !strings.Contains(got[0], "rejected") {
+		t.Fatalf("ptt: %q", got)
 	}
-}
-
-func TestReadResponseRPRTError(t *testing.T) {
-	r := pipeReader(t, "RPRT -2\n", false)
-	lines, err := readResponse(r)
-	if err != nil {
-		t.Fatalf("readResponse: %v", err)
-	}
-	want := []string{"RPRT -2"}
-	if len(lines) != 1 || lines[0] != want[0] {
-		t.Fatalf("lines = %q, want %q", lines, want)
-	}
-}
-
-func TestReadResponseEOFWithoutTerminator(t *testing.T) {
-	r := pipeReader(t, "MAIN\n", true)
-	lines, err := readResponse(r)
-	if err == nil {
-		t.Fatal("expected an error when the connection dies without a terminator")
-	}
-	if len(lines) != 1 || lines[0] != "MAIN" {
-		t.Fatalf("lines = %q, want [MAIN]", lines)
-	}
-}
-
-func TestIsTerminator(t *testing.T) {
-	cases := map[string]bool{
-		"RPRT 0":    true,
-		"RPRT -2":   true,
-		"OK":        true,
-		"ERR":       true,
-		"MAIN":      false,
-		"435000000": false,
-		"":          false,
-		"RPRT":      false, // bare token is not a terminator line
-	}
-	for line, want := range cases {
-		if got := isTerminator(line); got != want {
-			t.Errorf("isTerminator(%q) = %v, want %v", line, got, want)
-		}
+	if got := execute(c, "bogus"); !strings.Contains(got[0], "unknown command") {
+		t.Fatalf("unknown: %q", got)
 	}
 }

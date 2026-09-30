@@ -1,73 +1,73 @@
-// Package rigctld implements the rigctld wire protocol (Hamlib master parity)
-// as a native Go TCP listener. It is the Phase 2 engine of docs/PLAN.md §1.5:
-// line framing, tokenizer/dispatcher over rig.Command, ERP, RPRT/OK-ERR
-// response shaping, and Hamlib error-code mapping. Surfaces dispatch into the
-// shared rig.Command interface — never into *rig.Rig directly.
+// Package rigctld implements the Hamlib rigctld network protocol for the
+// IC-910 as a native Go server. It is a port of upstream tests/rigctld.c +
+// tests/rigctl_parse.c (Hamlib master), reproducing their observable
+// behaviour byte for byte: the stream parser (single-letter and \long
+// commands, arguments read as whitespace-separated tokens across lines), the
+// Extended Response Protocol, the `RPRT` framing rules (set commands and
+// failures get `RPRT n`; successful get commands print only their values),
+// the handshake (\chk_vfo, \dump_state), VFO mode (-o), the password gate,
+// and the per-command error codes Hamlib's icom backend returns for this rig.
+//
+// Deliberate deviations are listed in docs/COMMANDS.md ("rigctld parity").
 package rigctld
 
 import (
-	"log"
+	"log/slog"
 	"strconv"
 )
 
-// Defaults per PLAN.md §1.5 (upstream rigctld: -t/--port 4532, max 128
-// clients, dual-stack TCP).
+// Defaults (upstream rigctld: -t 4532, 128 clients).
 const (
 	DefaultPort       = 4532
 	DefaultMaxClients = 128
 )
 
-// Config holds the rigctld listener configuration.
+// Version strings reported by \hamlib_version and \dump_state. The "Hamlib
+// 4.6.2" prefix keeps clients that parse the version string working.
+const (
+	HamlibVersion = "Hamlib 4.6.2 (radio-ctl 0.2.0 IC-910 rigctld)"
+	copyright     = "Copyright (C) 2000-2012 Stephane Fillod\nCopyright (C) 2000-2003 Frank Singleton\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."
+)
+
+// Config holds the listener configuration.
 type Config struct {
-	// Port is the TCP port to listen on (default 4532). Ignored when
-	// ListenAddr is set (ListenAddr already includes the port).
-	Port int
-
-	// ListenAddr overrides the full listen address (host:port), e.g.
-	// "127.0.0.1:4532". Empty means dual-stack on Port ("tcp", ":4532").
+	// ListenAddr is host:port; empty listens on all interfaces, DefaultPort.
 	ListenAddr string
-
-	// LegacyResponses switches output to Hamlib 4.x `OK` / `ERR <code>`
-	// instead of the modern `RPRT <code>` (PLAN.md §6 decision: modern is
-	// the default; this flag serves old clients).
-	LegacyResponses bool
-
-	// PasswordMode enables the `\password <md5>` handshake gate. The
-	// handler lands with the full command table; the field is here so the
-	// Config surface is final.
-	PasswordMode bool
-
-	// PasswordMD5 is the expected MD5 digest when PasswordMode is on.
-	PasswordMD5 []byte
-
-	// MaxClients caps concurrent connections; beyond the cap new clients
-	// are rejected with a clean close (upstream: max 128).
+	// MaxClients caps concurrent connections (default 128).
 	MaxClients int
+	// VFOMode is rigctld -o/--vfo: every rig command takes a VFO token.
+	VFOMode bool
+	// Password, when non-empty, enables the \password gate (rigctld -A). The
+	// client sends the MD5 hex digest of this secret.
+	Password string
+	// Logger receives unknown commands and connection events.
+	Logger *slog.Logger
+	// OnHalt is called by \halt (upstream exits the daemon). Nil ignores it.
+	OnHalt func()
+	// DevicePath and Baud are reported by \get_conf.
+	DevicePath string
+	Baud       int
 }
 
-// applyDefaults fills zero-valued fields with upstream defaults and returns
-// the effective config. It does not mutate the receiver's caller-visible
-// semantics beyond filling gaps.
-func (c Config) applyDefaults() Config {
-	if c.Port <= 0 {
-		c.Port = DefaultPort
-	}
+func (c Config) withDefaults() Config {
 	if c.MaxClients <= 0 {
 		c.MaxClients = DefaultMaxClients
+	}
+	if c.ListenAddr == "" {
+		c.ListenAddr = ":" + strconv.Itoa(DefaultPort)
+	}
+	if c.Logger == nil {
+		c.Logger = slog.New(slog.DiscardHandler)
 	}
 	return c
 }
 
-// listenerAddr resolves the effective "host:port" for net.Listen.
-func (c Config) listenerAddr() string {
-	if c.ListenAddr != "" {
-		return c.ListenAddr
+// Port details reported by \get_conf (the link itself is configured by the
+// daemon, not by rigctld clients).
+func (c Config) devicePath() string { return c.DevicePath }
+func (c Config) baud() int {
+	if c.Baud == 0 {
+		return 19200
 	}
-	return ":" + strconv.Itoa(c.Port)
-}
-
-// stderrLogger is the server-level logger: unknown commands and rejected
-// clients are logged here (PLAN.md §6: silent on the wire, visible to ops).
-func stderrLogger() *log.Logger {
-	return log.New(log.Writer(), "rigctld: ", 0)
+	return c.Baud
 }

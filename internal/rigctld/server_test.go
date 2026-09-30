@@ -1,847 +1,439 @@
 package rigctld
 
 import (
-	"bufio"
-	"errors"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
-	"strconv"
+	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/transport"
 )
 
-// stubRig is a plain recording fake for rig.Command — deliberately NOT
-// transport.FakeRig: wire tests want canned values and call capture without
-// CI-V emulation. Unimplemented methods return zero + nil (or
-// ErrNotImplemented where the surface maps it to ENIMPL).
-type stubRig struct {
-	mu    sync.Mutex
-	calls []string
-
-	getFreqHz  uint64
-	getFreqErr error
-	setFreqErr error
-	setPTT     func(on bool) error
-	getPTTOn   bool
-	dcdOn      bool
-	dcsCode    int
-	mode       civ.Mode
-	passband   int
+type harness struct {
+	srv  *Server
+	rig  *rig.Rig
+	fake *transport.FakeRig
+	addr string
 }
 
-func (s *stubRig) record(parts ...string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls = append(s.calls, strings.Join(parts, " "))
+func newHarness(t *testing.T, cfg Config) *harness {
+	t.Helper()
+	f := transport.NewFakeRig()
+	link := transport.NewFakeLink(f, transport.LinkConfig{Guard: transport.NoTransmitGuard, Timeout: 300 * time.Millisecond})
+	r, err := rig.New(rig.Config{Transport: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Open(false); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(r, cfg)
+	go s.Serve(ln)
+	t.Cleanup(func() { s.Close(); r.Close() })
+	f.Snapshot(func(f *transport.FakeRig) { f.Received = nil })
+	return &harness{srv: s, rig: r, fake: f, addr: ln.Addr().String()}
 }
 
-func (s *stubRig) callsList() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]string, len(s.calls))
-	copy(out, s.calls)
+// exchange sends input on a fresh connection, half-closes it (like nc -q) and
+// returns everything the server wrote before closing.
+func (h *harness) exchange(t *testing.T, input string) string {
+	t.Helper()
+	c, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := io.WriteString(c, input); err != nil {
+		t.Fatal(err)
+	}
+	c.(*net.TCPConn).CloseWrite()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	b, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (h *harness) frames() []string {
+	var out []string
+	h.fake.Snapshot(func(f *transport.FakeRig) {
+		for _, fr := range f.Received {
+			out = append(out, fmt.Sprintf("% x", fr))
+		}
+		f.Received = nil
+	})
 	return out
 }
 
-// calledAny reports whether every one of the given method names appears in the
-// recorded call log (order-independent).
-func (s *stubRig) calledAny(names ...string) bool {
-	list := s.callsList()
-	for _, want := range names {
-		found := false
-		for _, c := range list {
-			if strings.HasPrefix(c, want) {
-				found = true
-				break
+// Entries whose oracle output was affected by civ-guard blocking a VFO
+// selection Hamlib makes internally, or by live values that moved.
+var oracleSkip = map[string]string{
+	`\get_vfo_info Main`:  "guard blocked Hamlib's VFO swap",
+	`+\get_vfo_info Main`: "guard blocked Hamlib's VFO swap",
+	`\get_rig_info`:       "guard blocked Hamlib's VFO swap",
+	"i":                   "guard blocked Hamlib's VFO swap",
+	"x":                   "guard blocked Hamlib's VFO swap",
+}
+
+// TestOracleLiveTranscript replays every get-command captured from upstream
+// rigctld talking to the real IC-910 and requires byte-identical output from
+// radio-ctl talking to FakeRig preloaded with the same radio state.
+func TestOracleLiveTranscript(t *testing.T) {
+	raw, err := os.ReadFile("testdata/oracle_live_gets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		Entries []struct{ Cmd, Resp string }
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, Config{})
+	for _, e := range fx.Entries {
+		if why, skip := oracleSkip[e.Cmd]; skip {
+			t.Logf("skip %q: %s", e.Cmd, why)
+			continue
+		}
+		want := strings.ReplaceAll(e.Resp, "Hamlib 4.6.2 2025-02-09T21:03:50Z SHA=870364 64-bit", HamlibVersion)
+		if e.Cmd == "l STRENGTH" {
+			want = "-52\n" // live signal moved between captures; FakeRig holds raw 16
+		}
+		got := h.exchange(t, e.Cmd+"\n")
+		if got != want {
+			t.Errorf("%q:\n got  %q\n want %q", e.Cmd, got, want)
+		}
+	}
+}
+
+func TestDumpStateMatchesUpstream(t *testing.T) {
+	raw, err := os.ReadFile("testdata/oracle_dump_state.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.ReplaceAll(string(raw), "Hamlib 4.6.2 2025-02-09T21:03:50Z SHA=870364 64-bit", HamlibVersion)
+	h := newHarness(t, Config{})
+	got := h.exchange(t, "\\chk_vfo\n\\dump_state\n")
+	if got != want {
+		gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")
+		for i := range wl {
+			if i >= len(gl) || gl[i] != wl[i] {
+				t.Fatalf("dump_state line %d:\n got  %q\n want %q", i+1, at(gl, i), wl[i])
 			}
 		}
-		if !found {
-			return false
+		t.Fatalf("dump_state differs in length")
+	}
+	// Without \chk_vfo on any connection the key=value block is omitted.
+	h2 := newHarness(t, Config{})
+	if out := h2.exchange(t, "\\dump_state\n"); strings.Contains(out, "done") || !strings.HasSuffix(out, "0x0\n0x0\n") {
+		t.Fatalf("3.3-compatible dump_state expected, got tail %q", out[len(out)-40:])
+	}
+}
+
+func bandMHz(hz uint64) uint64 { return hz / 1_000_000 }
+
+func at(s []string, i int) string {
+	if i < len(s) {
+		return s[i]
+	}
+	return "<EOF>"
+}
+
+func TestFramingSetAndGet(t *testing.T) {
+	h := newHarness(t, Config{})
+	// netrigctl sends frequencies with decimals; set commands answer RPRT 0,
+	// successful gets print values only.
+	got := h.exchange(t, "F 145500000.000000\nf\nM USB 0\nm\n")
+	want := "RPRT 0\n145500000\nRPRT 0\nUSB\n2300\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if f := h.fake.Current(); f.Freq != 145_500_000 || f.Mode != byte(civ.ModeUSB) {
+		t.Fatalf("radio state %+v", f)
+	}
+}
+
+func TestArgumentsSpanLinesAndPipelining(t *testing.T) {
+	h := newHarness(t, Config{})
+	// Upstream reads arguments as tokens, so they may follow on the next line,
+	// and several commands may arrive in one write.
+	got := h.exchange(t, "F\n146520000\nf\n\\set_freq 146550000\n\\get_freq\n")
+	want := "RPRT 0\n146520000\nRPRT 0\n146550000\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestExtendedResponseProtocol(t *testing.T) {
+	h := newHarness(t, Config{})
+	cases := map[string]string{
+		"+F 145000000\n":    "set_freq: 145000000\nRPRT 0\n",
+		";F 145000000\n":    "set_freq: 145000000;RPRT 0\n",
+		"|\\get_mode\n":     "get_mode:|Mode: FM|Passband: 15000|RPRT 0\n",
+		"+\\get_level AF\n": "get_level: AF\n0.188235\nRPRT 0\n",
+		"+T 1\n":            "set_ptt: 1\nRPRT -9\n",
+		"+l FOO\n":          "get_level: FOO\nRPRT -1\n",
+	}
+	for in, want := range cases {
+		if got := h.exchange(t, in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
 		}
 	}
-	return true
 }
 
-// rig.Command — the methods the T7 dispatcher wires.
-func (s *stubRig) GetFreq(vfo rig.VFO) (uint64, error) {
-	s.record("GetFreq", vfo.String())
-	if s.getFreqErr != nil {
-		return 0, s.getFreqErr
+func TestVFOMode(t *testing.T) {
+	h := newHarness(t, Config{VFOMode: true})
+	// Hamlib vfo_fixup: without satellite mode Main/Sub mean VFO A/B of the
+	// selected band, so Sub is 2 m VFO B here. A 70 cm frequency on it is
+	// NAK'd by the radio (SUB holds 70 cm), and — like icom_set_freq — the
+	// bands are exchanged and the frequency set again.
+	got := h.exchange(t, "\\chk_vfo\nF Sub 145300000\nf Sub\nf Main\n+f Main\nF Sub 435300000\n")
+	want := "1\nRPRT 0\n145300000\n146940000\nget_freq: Main\nFrequency: 146940000\nRPRT 0\nRPRT 0\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
-	return s.getFreqHz, nil
-}
-
-func (s *stubRig) SetFreq(vfo rig.VFO, hz uint64) error {
-	s.record("SetFreq", vfo.String(), strconv.FormatUint(hz, 10))
-	return s.setFreqErr
-}
-
-func (s *stubRig) GetMode(vfo rig.VFO) (civ.Mode, int, error) {
-	s.record("GetMode", vfo.String())
-	return s.mode, s.passband, nil
-}
-
-func (s *stubRig) SetMode(vfo rig.VFO, m civ.Mode, pb int) error {
-	s.record("SetMode", vfo.String(), m.String(), strconv.Itoa(pb))
-	return nil
-}
-
-func (s *stubRig) SetPTT(on bool) error {
-	s.record("SetPTT", strconv.FormatBool(on))
-	if s.setPTT != nil {
-		return s.setPTT(on)
+	h.fake.Snapshot(func(f *transport.FakeRig) {
+		main := f.Bands[0].VFO[f.Bands[0].Cur]
+		if main.Freq != 435_300_000 || bandMHz(f.Bands[1].VFO[0].Freq) != 146 {
+			t.Fatalf("bands not exchanged: main=%+v sub=%+v", f.Bands[0].VFO, f.Bands[1].VFO)
+		}
+	})
+	// set_vfo_opt toggles per connection.
+	h2 := newHarness(t, Config{})
+	if got := h2.exchange(t, "\\set_vfo_opt 1\n\\chk_vfo\nf VFOA\n"); got != "RPRT 0\n1\n146940000\n" {
+		t.Fatalf("got %q", got)
 	}
-	return nil
 }
 
-func (s *stubRig) GetPTT() (bool, error) {
-	s.record("GetPTT")
-	return s.getPTTOn, nil
-}
-
-func (s *stubRig) GetDCD() (bool, error) {
-	s.record("GetDCD")
-	return s.dcdOn, nil
-}
-
-// rig.Command — methods not wired in T7: zero-value stubs.
-func (s *stubRig) GetVFO() (rig.VFO, error)              { return rig.VFOMain, nil }
-func (s *stubRig) SetVFO(v rig.VFO) error                { return nil }
-func (s *stubRig) XCHG() error                           { return nil }
-func (s *stubRig) GetSplit() (rig.SplitMode, error)      { return 0, nil }
-func (s *stubRig) SetSplit(m rig.SplitMode) error        { return nil }
-func (s *stubRig) GetRIT() (int, error)                  { return 0, nil }
-func (s *stubRig) SetRIT(hz int) error                   { return nil }
-func (s *stubRig) GetXIT() (int, error)                  { return 0, nil }
-func (s *stubRig) SetXIT(hz int) error                   { return nil }
-func (s *stubRig) GetAnt() (int, error)                  { return 0, nil }
-func (s *stubRig) SetAnt(n int) error                    { return nil }
-func (s *stubRig) GetAtt() (int, error)                  { return 0, nil }
-func (s *stubRig) SetAtt(dB int) error                   { return nil }
-func (s *stubRig) GetFunc(f rig.Func) (bool, error)      { return false, nil }
-func (s *stubRig) SetFunc(f rig.Func, on bool) error     { return nil }
-func (s *stubRig) GetLevel(l rig.Level) (int, error)     { return 0, nil }
-func (s *stubRig) SetLevel(l rig.Level, v int) error     { return nil }
-func (s *stubRig) GetMeter(m rig.Meter) (int, error)     { return 0, nil }
-func (s *stubRig) GetCTCSS() (float64, error)            { return 0, nil }
-func (s *stubRig) SetCTCSS(tone float64) error           { return nil }
-func (s *stubRig) SetCTCSSSQL(on bool) error             { return nil }
-func (s *stubRig) GetDCS() (int, error)                  { s.record("GetDCS"); return s.dcsCode, nil }
-func (s *stubRig) SetDCS(code int) error                 { s.record("SetDCS"); s.dcsCode = code; return nil }
-func (s *stubRig) SetRptrShift(sh rig.Shift) error       { return nil }
-func (s *stubRig) GetRptrOffs() (int, error)             { return 0, nil }
-func (s *stubRig) SetRptrOffs(hz int) error              { return nil }
-func (s *stubRig) GetMem() (int, error)                  { return 0, nil }
-func (s *stubRig) SetMem(n int) error                    { return nil }
-func (s *stubRig) WriteMem() error                       { return nil }
-func (s *stubRig) Mem2VFO() error                        { return nil }
-func (s *stubRig) ClearMem() error                       { return nil }
-func (s *stubRig) ReadMem(n int) (rig.MemEntry, error)   { return rig.MemEntry{Channel: n}, nil }
-func (s *stubRig) WriteMemEntry(n int, e rig.MemEntry) error {
-	s.record("WriteMemEntry")
-	return nil
-}
-func (s *stubRig) MemoryTable() []rig.MemEntry          { return nil }
-func (s *stubRig) ClearMemChannel(n int, confirm bool) error {
-	if !confirm {
-		return errors.New("confirm required")
+func TestPTTNeverReachesRadio(t *testing.T) {
+	h := newHarness(t, Config{})
+	got := h.exchange(t, "T 1\nT 0\n\\set_ptt 1\nt\nw \\0xFE\\0xFE\\0x60\\0xE0\\0x1C\\0x00\\0x01\\0xFD\n")
+	want := "RPRT -9\nRPRT -9\nRPRT -9\n0\nRPRT -9\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
-	return nil
-}
-func (s *stubRig) Scan(op rig.ScanOp) error              { return nil }
-func (s *stubRig) VFOOp(op rig.VFOOp) error              { return nil }
-func (s *stubRig) GetPower() (rig.PowerState, error)     { return 0, nil }
-func (s *stubRig) SetPower(p rig.PowerState) error       { return nil }
-func (s *stubRig) SendMorse(str string) error            { return nil }
-func (s *stubRig) SendDTMF(d string) error               { return rig.ErrNotImplemented }
-func (s *stubRig) Reset() error                          { return rig.ErrNotImplemented }
-func (s *stubRig) GetSatMode() (bool, error)             { return false, nil }
-func (s *stubRig) SetSatMode(on bool) error              { return nil }
-func (s *stubRig) SetSatMem(n int) error                 { return nil }
-func (s *stubRig) ReadSatMem(n int) (rig.SatMem, error)  { return rig.SatMem{}, rig.ErrNotImplemented }
-func (s *stubRig) WriteSatMem(n int, m rig.SatMem) error { return rig.ErrNotImplemented }
-func (s *stubRig) SetSatellitePair(p rig.SatellitePair) error {
-	s.record("SetSatellitePair")
-	return nil
-}
-func (s *stubRig) GetSatellitePair() (rig.SatellitePair, error) { return rig.SatellitePair{}, nil }
-func (s *stubRig) GetBandScope() (bool, error)           { return false, nil }
-func (s *stubRig) SetBandScope(on bool) error            { return nil }
-func (s *stubRig) SetSweepInterval(sec int) error        { return nil }
-func (s *stubRig) GetSweepInterval() (int, error)        { return 0, nil }
-func (s *stubRig) SetVoxDelay(ms int) error              { return nil }
-func (s *stubRig) GetVoxDelay() (int, error)             { return 0, nil }
-func (s *stubRig) SetModeMapQuirk(on bool) error         { return nil }
-func (s *stubRig) GetModeMapQuirk() (bool, error)        { return false, nil }
-
-// Split family + tuning step + transceive (added to rig.Command in T9).
-func (s *stubRig) SetSplitVFO(on bool, v rig.VFO) error  { s.record("SetSplitVFO"); return nil }
-func (s *stubRig) GetSplitVFO() (bool, rig.VFO, error)   { return false, rig.VFOMain, nil }
-func (s *stubRig) SetSplitFreq(hz uint64) error          { s.record("SetSplitFreq"); return nil }
-func (s *stubRig) GetSplitFreq() (uint64, error)         { return 0, nil }
-func (s *stubRig) SetSplitMode(m civ.Mode, pb int) error { s.record("SetSplitMode"); return nil }
-func (s *stubRig) GetSplitMode() (civ.Mode, int, error)  { return civ.ModeUSB, -1, nil }
-func (s *stubRig) SetTrn(on bool) error                  { s.record("SetTrn"); return nil }
-func (s *stubRig) GetTrn() (bool, error)                 { return true, nil }
-func (s *stubRig) SetTS(hz int) error                    { s.record("SetTS"); return nil }
-func (s *stubRig) GetTS() (int, error)                   { return 100, nil }
-
-var _ rig.Command = (*stubRig)(nil)
-
-// fakeStateful satisfies rig.Stateful over the stub for caps lookups.
-type fakeStateful struct{ *stubRig }
-
-func (f fakeStateful) Caps() rig.Caps                { return rig.IC910Caps() }
-func (f fakeStateful) Resync() error                 { return nil }
-func (f fakeStateful) StateSnapshot() map[string]any { return nil }
-func (f fakeStateful) Bus() *rig.Bus                 { return nil }
-
-var _ rig.Stateful = fakeStateful{}
-
-// --- wire test harness -----------------------------------------------------
-
-type wireClient struct {
-	t        *testing.T
-	conn     net.Conn
-	r        *bufio.Reader
-	deadline time.Duration
+	for _, fr := range h.frames() {
+		if strings.HasPrefix(fr, "fe fe 60 e0 1c 00 0") {
+			t.Fatalf("PTT write reached the radio: %s", fr)
+		}
+	}
+	h.fake.Snapshot(func(f *transport.FakeRig) {
+		if f.PTT {
+			t.Fatal("radio keyed")
+		}
+	})
 }
 
-// startServer runs a rigctld Server on 127.0.0.1:0 (ephemeral port) and
-// returns the client address plus cleanup.
-func startServer(t *testing.T, stub *stubRig, cfg Config) (string, func()) {
-	t.Helper()
-	srv := New(stub, fakeStateful{stub}, cfg)
+func TestUnknownLongCommandArgsAreNotExecuted(t *testing.T) {
+	h := newHarness(t, Config{})
+	// Upstream would parse "T 1" after an unknown \name as set_ptt; radio-ctl
+	// discards the rest of the line.
+	if got := h.exchange(t, "\\no_such_cmd T 1\nf\n"); got != "146940000\n" {
+		t.Fatalf("got %q", got)
+	}
+}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func TestLockModeSuppressesModeChanges(t *testing.T) {
+	h := newHarness(t, Config{})
+	got := h.exchange(t, "\\set_lock_mode 1\n\\get_lock_mode\nM USB 0\nm\n\\set_lock_mode 0\n")
+	want := "RPRT 0\n1\nRPRT 0\nRPRT 0\nFM\n15000\nRPRT 0\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	for _, fr := range h.frames() {
+		if strings.HasPrefix(fr, "fe fe 60 e0 06") {
+			t.Fatalf("mode change sent while locked: %s", fr)
+		}
+	}
+}
+
+func TestPasswordGate(t *testing.T) {
+	h := newHarness(t, Config{Password: "s3cret"})
+	sum := md5.Sum([]byte("s3cret"))
+	good := hex.EncodeToString(sum[:])
+	// Handshake commands pass; others need the password; wrong one is EPROTO.
+	got := h.exchange(t, "\\chk_vfo\nf\n\\password nope\nf\n\\password "+good+"\nf\n")
+	want := "0\nRPRT -19\nRPRT -8\nRPRT -19\nRPRT 0\n146940000\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestGpredictSatelliteSequence(t *testing.T) {
+	h := newHarness(t, Config{})
+	// Gpredict duplex: split on with TX Sub (-> SATMODE), then Doppler updates
+	// on both VFOs through V/F pairs.
+	got := h.exchange(t, "S 1 Sub\nV Sub\nF 435795000\nV Main\nF 145990000\ns\n\\get_func SATMODE\n")
+	want := "RPRT 0\nRPRT 0\nRPRT 0\nRPRT 0\nRPRT 0\n1\nSub\n1\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	h.fake.Snapshot(func(f *transport.FakeRig) {
+		if !f.SatMode || f.Bands[0].VFO[f.Bands[0].Cur].Freq != 145_990_000 || f.Bands[1].VFO[f.Bands[1].Cur].Freq != 435_795_000 {
+			t.Fatalf("sat=%v main=%d sub=%d", f.SatMode, f.Bands[0].VFO[0].Freq, f.Bands[1].VFO[0].Freq)
+		}
+	})
+}
+
+func TestRepeaterCommands(t *testing.T) {
+	h := newHarness(t, Config{})
+	got := h.exchange(t, "R +\nO 5000000\no\nC 1000\nc\nC 1001\nU TONE 1\nu TONE\n\\set_ctcss_sql 1000\n\\get_ctcss_sql\n")
+	want := "RPRT 0\nRPRT 0\n5000000\nRPRT 0\n1000\nRPRT -1\nRPRT 0\n1\nRPRT 0\n1000\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	want2 := []string{"fe fe 60 e0 0f 12 fd", "fe fe 60 e0 0d 00 00 05 fd"}
+	fr := h.frames()
+	if len(fr) < 2 || fr[0] != want2[0] || fr[1] != want2[1] {
+		t.Fatalf("frames %q", fr)
+	}
+}
+
+func TestLevelsAndFuncs(t *testing.T) {
+	h := newHarness(t, Config{})
+	got := h.exchange(t, "L AF 0.5\nl AF\nL KEYSPD 20\nl KEYSPD\nL STRENGTH 1\nL AF x\nU NB 1\nu NB\nu FOO\nU FOO 1\nL PREAMP 20\nl PREAMP\n")
+	want := "RPRT 0\n0.498039\nRPRT 0\n20\nRPRT -11\nRPRT -1\nRPRT 0\n1\nRPRT -1\nRPRT -11\nRPRT 0\n20\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestMemoryAndOps(t *testing.T) {
+	h := newHarness(t, Config{})
+	got := h.exchange(t, "E 12\nG FROM_VFO\nG TUNE\nG FOO\ng STOP 0\ng PROG 0\ne\n")
+	want := "RPRT 0\nRPRT 0\nRPRT -1\nRPRT -1\nRPRT 0\nRPRT -1\nRPRT -11\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	h.fake.Snapshot(func(f *transport.FakeRig) {
+		if f.Mem[12].Freq != 146_940_000 {
+			t.Fatalf("memory 12 = %+v", f.Mem[12])
+		}
+	})
+}
+
+func TestRawCIVPassthrough(t *testing.T) {
+	h := newHarness(t, Config{})
+	got := h.exchange(t, "w \\0xFE\\0xFE\\0x60\\0xE0\\0x03\\0xFD\n")
+	want := "\\0xFE\\0xFE\\0xE0\\0x60\\0x03\\0x00\\0x00\\0x94\\0x46\\0x01\\0xFD 11\n"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestQuitAndComments(t *testing.T) {
+	h := newHarness(t, Config{})
+	if got := h.exchange(t, "# a comment f\nq\nf\n"); got != "RPRT 0\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHelpListsCommands(t *testing.T) {
+	u := usage()
+	for _, want := range []string{"F: set_freq           (Frequency)", "?: chk_vfo", "Error codes and messages", "-9 - Command rejected by the rig"} {
+		if !strings.Contains(u, want) {
+			t.Errorf("usage missing %q", want)
+		}
+	}
+}
+
+func TestMaxClients(t *testing.T) {
+	h := newHarness(t, Config{MaxClients: 1})
+	c1, err := net.Dial("tcp", h.addr)
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		srv.serve(ln)
-	}()
-
-	cleanup := func() {
-		srv.Close()
-		<-done
-	}
-	return addr, cleanup
-}
-
-func dial(t *testing.T, addr string) *wireClient {
-	t.Helper()
-	conn, err := net.Dial("tcp", addr)
+	defer c1.Close()
+	time.Sleep(50 * time.Millisecond)
+	c2, err := net.Dial("tcp", h.addr)
 	if err != nil {
-		t.Fatalf("dial: %v", err)
+		t.Fatal(err)
 	}
-	// 400 ms is ample for a local reply (arrives in <1 ms) while keeping the
-	// suite fast; the deadline only bounds the "no more lines" read.
-	return &wireClient{t: t, conn: conn, r: bufio.NewReader(conn), deadline: 400 * time.Millisecond}
-}
-
-// send writes one LF-terminated line and returns the reply lines (up to EOF
-// or a read deadline). expectReply=false asserts NO bytes arrive.
-func (c *wireClient) send(line string) []string {
-	c.t.Helper()
-	if _, err := c.conn.Write([]byte(line + "\n")); err != nil {
-		c.t.Fatalf("write %q: %v", line, err)
-	}
-	return c.readLines()
-}
-
-func (c *wireClient) readLines() []string {
-	c.t.Helper()
-	c.conn.SetReadDeadline(time.Now().Add(c.deadline))
-	var lines []string
-	for {
-		l, err := c.r.ReadString('\n')
-		if len(l) > 0 {
-			lines = append(lines, strings.TrimRight(l, "\r\n"))
-		}
-		if err != nil {
-			break
-		}
-	}
-	return lines
-}
-
-// sendSilent asserts the server replies with nothing (unknown command /
-// comment): read until the deadline, expect zero bytes.
-func (c *wireClient) sendSilent(line string) {
-	c.t.Helper()
-	if _, err := c.conn.Write([]byte(line + "\n")); err != nil {
-		c.t.Fatalf("write %q: %v", line, err)
-	}
-	c.conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
-	l, err := c.r.ReadString('\n')
-	if len(l) > 0 {
-		c.t.Fatalf("expected no reply for %q, got %q (err=%v)", line, l, err)
-	}
-	if err == nil {
-		c.t.Fatalf("expected timeout/EOF for silent line %q", line)
+	defer c2.Close()
+	c2.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := c2.Read(make([]byte, 1)); err == nil {
+		t.Fatal("second client was served")
 	}
 }
 
-func (c *wireClient) close() { c.conn.Close() }
-
-// --- tests ------------------------------------------------------------------
-
-func TestWireGetSetFreq(t *testing.T) {
-	stub := &stubRig{getFreqHz: 145000000, mode: civ.ModeUSB}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("f")
-	if len(got) != 2 || got[0] != "145000000" || got[1] != "RPRT 0" {
-		t.Fatalf("get_freq = %q, want [145000000 RPRT 0]", got)
+func TestDaemonAndInfoCommands(t *testing.T) {
+	h := newHarness(t, Config{DevicePath: "/dev/ttyUSB0", Baud: 19200})
+	cases := []struct{ in, want string }{
+		{"\\get_vfo_info VFOA\n", "146940000\nFM\n15000\n0\n0\n"},
+		{"+\\get_vfo_info VFOA\n", "get_vfo_info: VFOA\nFreq: 146940000\nMode: FM\nWidth: 15000\nSplit: 0\nSatMode: 0\nRPRT 0\n"},
+		{"\\get_clock\n", "0000-00-00T00:00:00.000+00:00\nRPRT -4\n"},
+		{"\\set_clock local\n", "RPRT -4\n"},
+		{"\\set_clock garbage\n", "RPRT -1\n"},
+		{"\\get_conf rig_pathname\n", "rig_pathname=/dev/ttyUSB0\n"},
+		{"\\get_conf serial_speed\n", "serial_speed=19200\n"},
+		{"\\get_conf nope\n", "RPRT -1\n"},
+		{"\\set_conf timeout 500\n", "RPRT 0\n"},
+		{"\\set_cache 250\n\\get_cache\n", "RPRT 0\n250\n"},
+		{"\\set_twiddle 5\n\\get_twiddle\n", "RPRT 0\n5\n"},
+		{"\\set_separator ;\n\\get_separator\n\\set_separator \\n\n", "RPRT 0\n0x3b\nRPRT 0\nRPRT 0\n"},
+		{"\\pause 0\n\\pause x\n", "RPRT 0\nRPRT -1\n"},
+		{"\\get_gpio GPIO1\n\\set_gpio 1 0\n", "1 (simulated)\nRPRT 0\n"},
+		{"\\uplink 1\n\\test ?\n", "RPRT 0\ncw\nRPRT 0\n"},
+		{"2 0.5 435000000 FM\n4 37500 435000000 FM\n2 0.5 28000000 USB\n", "37500\n0.500000\nRPRT -1\n"},
+		{"\\get_mode_bandwidths CW\n", "Mode=CW\nNormal=2300Hz\nNarrow=600Hz\nWide=0HzRPRT 0\n"},
+		{"n\nN ?\n", "RPRT -9\n1, 10, 50, 100, 100, 5000, 6250, 10000, 12500, 20000, 25000, 100000\nRPRT 0\n"},
+		{"D 23\nD x\nd\n\\set_dcs_sql 23\n\\get_dcs_sql\n", "RPRT -11\nRPRT -1\nRPRT -11\nRPRT -11\nRPRT -11\n"},
+		{"Y 1 0\ny 0\ny x\n", "RPRT -11\nRPRT -11\nRPRT -1\n"},
+		{"\\stop_morse\n\\wait_morse\nb CQ CQ\n", "RPRT -11\nRPRT 0\nRPRT -11\n"},
+		{"\\stream_caps\n+\\stream_caps\n", "RPRT -8\nstream_caps:\nRPRT -11\n"},
+		{"P ?\np ?\nP FOO 1\n", "\nRPRT 0\n\nRPRT -1\n"},
+		{"V VFOB\nV ?\nV nope\n", "RPRT 0\nVFOA VFOB SubA SubB MainA MainB Sub Main MEM \nRPRT 0\nRPRT -1\n"},
 	}
-
-	got = c.send("F 146000000")
-	if len(got) != 1 || got[0] != "RPRT 0" {
-		t.Fatalf("set_freq = %q, want [RPRT 0]", got)
-	}
-	calls := stub.callsList()
-	found := false
-	for _, call := range calls {
-		if strings.HasPrefix(call, "SetFreq MAIN 146000000") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("stub calls %v missing SetFreq MAIN 146000000", calls)
-	}
-}
-
-func TestWireSetPTTBlocked(t *testing.T) {
-	stub := &stubRig{setPTT: func(bool) error { return &rig.ErrPTTBlocked{Reason: "test block"} }}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("T 1")
-	if len(got) != 1 || got[0] != "RPRT -9" {
-		t.Fatalf("blocked set_ptt = %q, want [RPRT -9]", got)
-	}
-}
-
-func TestWireUnknownCommandSilent(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-	c.sendSilent("bogus_command 123")
-}
-
-func TestWireCommentSilent(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-	c.sendSilent("# this is a comment")
-}
-
-func TestWireHelpNoRPRT(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("?")
-	joined := strings.Join(got, "\n")
-	if !strings.Contains(joined, "Commands") {
-		t.Fatalf("help = %q, want help block", got)
-	}
-	for _, l := range got {
-		if strings.HasPrefix(l, "RPRT") || l == "OK" {
-			t.Fatalf("help must not carry RPRT/OK terminator, got %q in %v", l, got)
+	for _, c := range cases {
+		if got := h.exchange(t, c.in); got != c.want {
+			t.Errorf("%q:\n got  %q\n want %q", c.in, got, c.want)
 		}
 	}
 }
 
-func TestWireLegacyResponses(t *testing.T) {
-	stub := &stubRig{getFreqHz: 145000000, setPTT: func(bool) error { return &rig.ErrPTTBlocked{} }}
-	addr, cleanup := startServer(t, stub, Config{LegacyResponses: true})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("f")
-	if len(got) != 2 || got[0] != "145000000" || got[1] != "OK" {
-		t.Fatalf("legacy get_freq = %q, want [145000000 OK]", got)
-	}
-
-	got = c.send("T 1")
-	if len(got) != 1 || got[0] != "ERR 9" {
-		t.Fatalf("legacy blocked set_ptt = %q, want [ERR 9]", got)
-	}
-}
-
-func TestWireERPPlus(t *testing.T) {
-	stub := &stubRig{getFreqHz: 145000000}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("+f")
-	if len(got) != 2 || got[0] != "freq: 145000000" || got[1] != "RPRT 0" {
-		t.Fatalf("ERP + get_freq = %q, want [freq: 145000000 RPRT 0]", got)
-	}
-}
-
-func TestWireERPSemicolon(t *testing.T) {
-	stub := &stubRig{getFreqHz: 145000000}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send(";f")
-	if len(got) != 2 || got[0] != "freq: 145000000;" || got[1] != "RPRT 0" {
-		t.Fatalf("ERP ; get_freq = %q, want [freq: 145000000; RPRT 0]", got)
-	}
-}
-
-func TestWireCRLFInput(t *testing.T) {
-	stub := &stubRig{getFreqHz: 70000000}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-	if _, err := c.conn.Write([]byte("f\r\n")); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	got := c.readLines()
-	if len(got) != 2 || got[0] != "70000000" || got[1] != "RPRT 0" {
-		t.Fatalf("CRLF get_freq = %q, want [70000000 RPRT 0]", got)
-	}
-}
-
-func TestWireSetFreqInvalidArg(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("F notahz")
-	if len(got) != 1 || got[0] != "RPRT -1" {
-		t.Fatalf("invalid set_freq = %q, want [RPRT -1]", got)
-	}
-}
-
-func TestWireChkVFO(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("\\chk_vfo")
-	if len(got) != 1 || got[0] != "0" {
-		t.Fatalf("chk_vfo = %q, want [0]", got)
-	}
-}
-
-func TestWireHamlibAndClientVersion(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("\\hamlib_version")
-	if len(got) != 2 || !strings.Contains(got[0], "5.0.3") || got[1] != "RPRT 0" {
-		t.Fatalf("hamlib_version = %q, want [<version> RPRT 0]", got)
-	}
-
-	got = c.send("\\client_version")
-	if len(got) != 2 || got[0] != "1" || got[1] != "RPRT 0" {
-		t.Fatalf("client_version = %q, want [1 RPRT 0]", got)
-	}
-}
-
-func TestWireGetModeAndSetMode(t *testing.T) {
-	stub := &stubRig{mode: civ.ModeUSB, passband: -1}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("m")
-	if len(got) != 2 || got[0] != "USB -1" || got[1] != "RPRT 0" {
-		t.Fatalf("get_mode = %q, want [USB -1 RPRT 0]", got)
-	}
-
-	got = c.send("M CW")
-	if len(got) != 1 || got[0] != "RPRT 0" {
-		t.Fatalf("set_mode = %q, want [RPRT 0]", got)
-	}
-	var found bool
-	for _, call := range stub.callsList() {
-		if strings.HasPrefix(call, "SetMode MAIN CW") {
-			found = true
+func TestRigInfoAndChannel(t *testing.T) {
+	h := newHarness(t, Config{})
+	out := h.exchange(t, "\\client_version 2.0\n\\get_rig_info\n")
+	for _, want := range []string{"2.0\nRPRT 0\n", "VFO=VFOA Freq=146940000 Mode=FM Width=15000 RX=1 TX=1\n", "Rig=IC-910\nApp=2.0\n", "Model=3044\nCRC=0x"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rig_info missing %q in %q", want, out)
 		}
 	}
-	if !found {
-		t.Fatalf("stub calls %v missing SetMode MAIN CW", stub.callsList())
-	}
-
-	// Mode not in caps (AM is not an IC-910 mode) → EINVAL, no wire traffic.
-	got = c.send("M AM")
-	if len(got) != 1 || got[0] != "RPRT -1" {
-		t.Fatalf("set_mode AM = %q, want [RPRT -1]", got)
-	}
-}
-
-func TestWireGetPTTAndDCD(t *testing.T) {
-	stub := &stubRig{getPTTOn: true, dcdOn: false}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("t")
-	if len(got) != 2 || got[0] != "1" || got[1] != "RPRT 0" {
-		t.Fatalf("get_ptt = %q, want [1 RPRT 0]", got)
-	}
-
-	got = c.send("\x8b")
-	if len(got) != 2 || got[0] != "0" || got[1] != "RPRT 0" {
-		t.Fatalf("get_dcd = %q, want [0 RPRT 0]", got)
-	}
-}
-
-// TestWireFullCommandTable exercises the T9 command bindings over the wire:
-// set commands ack RPRT 0, get commands emit a value line + RPRT 0, and
-// unsupported ops (bank, dcs_sql, recv_dtmf) return ENIMPL (-4).
-func TestWireFullCommandTable(t *testing.T) {
-	stub := &stubRig{getFreqHz: 145000000}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	// set commands -> RPRT 0.
-	for _, line := range []string{"V MAIN", "J 1000", "Z -500", "S ON", "I 435000000",
-		"X USB", "N 100", "L RF 20", "U VOX ON", "R DUP+", "O 6000000", "C 88.5",
-		"Y 2", "\x87 ON", "E 12", "b SO", "A 1", "D 45", "H 12", "T 0"} {
-		if got := c.send(line); len(got) != 1 || got[0] != "RPRT 0" {
-			t.Fatalf("set %q = %q, want [RPRT 0]", line, got)
+	out = h.exchange(t, "h 1 1\n")
+	for _, want := range []string{"Channel: 1, Name: ''\nVFO: MEM", "Freq:   146.9400000 MHz\tMode:   FM\tWidth:   15.0000 kHz", "CTCSS: 88.5Hz", " AF: 18.8235%", "RPRT 0\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("get_channel missing %q in %q", want, out)
 		}
 	}
+	if got := h.exchange(t, "H 5\nH 200\n"); got != "RPRT -4\nRPRT -2\n" {
+		t.Fatalf("set_channel %q", got)
+	}
+}
 
-	// get commands -> value + RPRT 0.
-	if got := c.send("v"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_vfo = %q", got)
+func TestSplitFamily(t *testing.T) {
+	h := newHarness(t, Config{})
+	got := h.exchange(t, "S 1 VFOB\ns\nI 145100000\ni\nX USB 0\nx\nK 145200000 FM 0\nk\nS 0 VFOB\ns\n")
+	want := "RPRT 0\n1\nVFOB\nRPRT 0\n145100000\nRPRT 0\nUSB\n2300\nRPRT 0\n145200000\nFM\n15000\nRPRT 0\n0\nVFOB\n"
+	if got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
 	}
-	if got := c.send("j"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_rit = %q", got)
-	}
-	if got := c.send("l RF"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_level = %q", got)
-	}
-	if got := c.send("u VOX"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_func = %q", got)
-	}
-	if got := c.send("c"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_ctcss = %q", got)
-	}
-	if got := c.send("y"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_ant = %q", got)
-	}
-	if got := c.send("\x88"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_powerstat = %q", got)
-	}
-	if got := c.send("e"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_mem = %q", got)
-	}
-
-	// unsupported -> ENIMPL (-4).
-	for _, line := range []string{"B 1", "\x93", "\x8a", "2 1.0 145000000 USB"} {
-		if got := c.send(line); len(got) != 1 || got[0] != "RPRT -4" {
-			t.Fatalf("unsupported %q = %q, want [RPRT -4]", line, got)
+	h.fake.Snapshot(func(f *transport.FakeRig) {
+		// Split is off again; VFO B kept the last TX frequency, VFO A the RX one.
+		if f.Split || f.Bands[0].VFO[1].Freq != 145_200_000 || f.Bands[0].VFO[0].Freq != 146_940_000 {
+			t.Fatalf("A=%d B=%d", f.Bands[0].VFO[0].Freq, f.Bands[0].VFO[1].Freq)
 		}
-	}
-
-	// spot-check the stub actually received a few of the set calls (the ones
-	// whose stub methods record).
-	if !stub.calledAny("SetSplitVFO", "SetTS", "SetTrn", "SetDCS") {
-		t.Fatalf("stub did not record expected set calls; got %v", stub.calls)
-	}
-}
-
-// TestWirePasswordGate verifies the per-connection password gate (off by
-// default; when on, non-exempt commands -> RPRT -19 until \password matches).
-func TestWirePasswordGate(t *testing.T) {
-	// md5("secret") = 5eb63bbbe01eeed093cb22bb8f5acdc3
-	digest, _ := parseMD5("5eb63bbbe01eeed093cb22bb8f5acdc3")
-	stub := &stubRig{getFreqHz: 145000000}
-	addr, cleanup := startServer(t, stub, Config{PasswordMode: true, PasswordMD5: digest})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	// Before auth: get_freq (non-exempt) is rejected with ESECURITY (-19).
-	if got := c.send("f"); len(got) != 1 || got[0] != "RPRT -19" {
-		t.Fatalf("pre-auth get_freq = %q, want [RPRT -19]", got)
-	}
-	// chk_vfo is exempt: works without auth.
-	if got := c.send("\\chk_vfo"); len(got) != 1 || got[0] != "0" {
-		t.Fatalf("exempt chk_vfo = %q, want [0]", got)
-	}
-	// Wrong password -> -19.
-	if got := c.send("\\password 00000000000000000000000000000000"); len(got) != 1 || got[0] != "RPRT -19" {
-		t.Fatalf("wrong password = %q, want [RPRT -19]", got)
-	}
-	// Correct password -> RPRT 0, then get_freq works.
-	if got := c.send("\\password 5eb63bbbe01eeed093cb22bb8f5acdc3"); len(got) != 1 || got[0] != "RPRT 0" {
-		t.Fatalf("correct password = %q, want [RPRT 0]", got)
-	}
-	if got := c.send("f"); len(got) != 2 || got[0] != "145000000" || got[1] != "RPRT 0" {
-		t.Fatalf("post-auth get_freq = %q, want [145000000 RPRT 0]", got)
-	}
-}
-
-// TestWireLockMode verifies \set_lock_mode suppresses set_mode only (freq still works).
-func TestWireLockMode(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	if got := c.send("\\set_lock_mode 1"); len(got) != 1 || got[0] != "RPRT 0" {
-		t.Fatalf("set_lock_mode = %q", got)
-	}
-	// set_mode now suppressed -> EACCESS (-22); freq unaffected.
-	if got := c.send("M USB"); len(got) != 1 || got[0] != "RPRT -22" {
-		t.Fatalf("locked set_mode = %q, want [RPRT -22]", got)
-	}
-	if got := c.send("F 146000000"); len(got) != 1 || got[0] != "RPRT 0" {
-		t.Fatalf("locked set_freq = %q, want [RPRT 0]", got)
-	}
-	if got := c.send("\\get_lock_mode"); len(got) != 2 || got[0] != "1" || got[1] != "RPRT 0" {
-		t.Fatalf("get_lock_mode = %q, want [1 RPRT 0]", got)
-	}
-}
-
-// TestWireDaemonOps exercises the no-op/info daemon ops and streaming ENIMPL.
-func TestWireDaemonOps(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	for _, line := range []string{"\\pause 0", "\\set_cache 100", "\\set_twiddle 5",
-		"\\set_separator ", "\\set_vfo_opt 1"} {
-		if got := c.send(line); len(got) != 1 || got[0] != "RPRT 0" {
-			t.Fatalf("daemon op %q = %q, want [RPRT 0]", line, got)
-		}
-	}
-	if got := c.send("\\get_cache"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_cache = %q", got)
-	}
-	if got := c.send("\\get_twiddle"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_twiddle = %q", got)
-	}
-	if got := c.send("\\get_modes"); len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("get_modes = %q", got)
-	}
-	// streaming (raw byte 0xb0) -> ENIMPL (-4).
-	if got := c.send("\xb0"); len(got) != 1 || got[0] != "RPRT -4" {
-		t.Fatalf("streaming = %q, want [RPRT -4]", got)
-	}
-}
-
-// TestWireParityLetters pins the rigctl short-form letter bindings against the
-// authoritative Hamlib table (rigctl_parse.c): P/p=parm (ENIMPL on IC-910),
-// D/d=dcs_code, T/t=ptt. Guards against the earlier p/P=ptt and d=dcd mistakes.
-func TestWireParityLetters(t *testing.T) {
-	stub := &stubRig{dcsCode: 23}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	// p/P = get/set_parm -> ENIMPL (-4) on IC-910 (no parms).
-	if got := c.send("p NB 1"); len(got) != 1 || got[0] != "RPRT -4" {
-		t.Fatalf("get_parm = %q, want [RPRT -4]", got)
-	}
-	// d = get_dcs_code -> the code value + RPRT 0.
-	if got := c.send("d"); len(got) != 2 || got[0] != "23" || got[1] != "RPRT 0" {
-		t.Fatalf("get_dcs_code = %q, want [23 RPRT 0]", got)
-	}
-	// D = set_dcs_code -> RPRT 0 (stub accepts).
-	if got := c.send("D 45"); len(got) != 1 || got[0] != "RPRT 0" {
-		t.Fatalf("set_dcs_code = %q, want [RPRT 0]", got)
-	}
-}
-
-func TestWireDumpStateAfterChkVFO(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	if got := c.send("\\chk_vfo"); len(got) != 1 || got[0] != "0" {
-		t.Fatalf("chk_vfo = %q, want [0]", got)
-	}
-
-	ds := c.send("\\dump_state")
-	if len(ds) == 0 {
-		t.Fatal("dump_state: no reply lines")
-	}
-	if ds[0] != "1" {
-		t.Fatalf("dump_state first line = %q, want \"1\"", ds[0])
-	}
-	if ds[len(ds)-1] != "done" {
-		t.Fatalf("dump_state last line = %q, want \"done\" (lines=%d)", ds[len(ds)-1], len(ds))
-	}
-	joined := strings.Join(ds, "\n")
-	for _, want := range []string{
-		"3044",
-		"144000000 148000000 0x2e 0 0 0xff 0x0", // RX band 1
-		"430000000 450000000 0x2e 0 0 0xff 0x0",   // RX band 2
-		"1240000000 1300000000 0x2e 0 0 0xff 0x0",  // RX band 3
-		"144000000 148000000 0x2e 5 100 0xff 0x0",  // TX band 1 (mW window)
-		"vfo_ops=0x1f",
-		"targetable_vfo=0x0",
-		"timeout=1000",
-		"rigctld_version=5.0.3",
-		"ctcss_list= 67.0 69.3",
-		"hamlib_version=5.0.3",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("dump_state missing %q in:\n%s", want, joined)
-		}
-	}
-
-	// The no-chk_vfo gate is per-connection: a fresh connection must NOT see
-	// the key=value block even though another connection ran \chk_vfo.
-	fresh := dial(t, addr)
-	defer fresh.close()
-	fdl := fresh.send("\\dump_state")
-	if strings.Contains(strings.Join(fdl, "\n"), "vfo_ops=") {
-		t.Fatalf("fresh-connection dump_state must omit the key=value block:\n%v", fdl)
-	}
-	// Ungated output ends at has_set_parm (0x0) — no `done` line.
-	if fdl[len(fdl)-1] != "0x0" {
-		t.Fatalf("ungated dump_state last line = %q, want 0x0 (has_set_parm)", fdl[len(fdl)-1])
-	}
-	for _, l := range fdl {
-		if l == "done" || strings.HasPrefix(l, "vfo_ops=") || strings.HasPrefix(l, "ctcss_list=") {
-			t.Fatalf("ungated dump_state must not contain %q", l)
-		}
-	}
-}
-
-func TestWireDumpCaps(t *testing.T) {
-	stub := &stubRig{}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	got := c.send("\\dump_caps")
-	if len(got) < 2 {
-		t.Fatalf("dump_caps = %q, want caps text + RPRT 0", got)
-	}
-	if got[len(got)-1] != "RPRT 0" {
-		t.Fatalf("dump_caps terminator = %q, want RPRT 0", got[len(got)-1])
-	}
-	capsText := strings.Join(got[:len(got)-1], "\n")
-	if len(capsText) == 0 {
-		t.Fatal("dump_caps returned empty caps text")
-	}
-	for _, want := range []string{"IC-910", "FREQ_RANGES", "VFO_SET", "TIMEOUT: 1000 ms"} {
-		if !strings.Contains(capsText, want) {
-			t.Fatalf("dump_caps missing %q in:\n%s", want, capsText)
-		}
-	}
-}
-
-func TestWireVFOTokenAccepted(t *testing.T) {
-	stub := &stubRig{getFreqHz: 145000000}
-	addr, cleanup := startServer(t, stub, Config{})
-	defer cleanup()
-
-	c := dial(t, addr)
-	defer c.close()
-
-	// VFO-mode token after the command (A/B/MAIN/SUB/MEM) is honored.
-	for _, vfo := range []string{"A", "B", "MAIN", "SUB", "MEM"} {
-		got := c.send("f " + vfo)
-		if len(got) != 2 || got[0] != "145000000" || got[1] != "RPRT 0" {
-			t.Fatalf("get_freq %s = %q, want [145000000 RPRT 0]", vfo, got)
-		}
-	}
-}
-
-func TestWireMaxClientsCap(t *testing.T) {
-	stub := &stubRig{getFreqHz: 145000000}
-	addr, cleanup := startServer(t, stub, Config{MaxClients: 1})
-	defer cleanup()
-
-	first := dial(t, addr)
-	got := first.send("f")
-	if len(got) != 2 || got[1] != "RPRT 0" {
-		t.Fatalf("first client get_freq = %q", got)
-	}
-
-	// Second connection must be rejected with a clean close (no reply).
-	second, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatalf("dial second: %v", err)
-	}
-	defer second.Close()
-	second.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	buf := make([]byte, 64)
-	n, rerr := second.Read(buf)
-	if n > 0 {
-		t.Fatalf("over-cap client got %d bytes %q, want clean close", n, buf[:n])
-	}
-	if rerr == nil || !errors.Is(rerr, io.EOF) {
-		t.Fatalf("over-cap client read err = %v, want EOF (clean close)", rerr)
-	}
-
-	first.close()
+	})
 }

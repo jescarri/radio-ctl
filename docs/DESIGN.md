@@ -66,75 +66,38 @@ Key sub-commands:
 - **IC-910H Ctl mem (0x1A) subs:** RDWR_MEM 0x00 · SATMEM 0x01 · VOXGAIN 0x02 ·
   VOXDELAY 0x03 · ANTIVOX 0x04 · RIT 0x06 · SATMODE910 0x07 · BANDSCOPE 0x08.
 
-## Go package layout & shared interfaces
+## Go package layout (current)
 
-Module: `gitlab.identitylabs.mx/ai/radio-ctl`. All code + comments in English.
+The keystone interfaces below replaced the original `rig.Command` sketch after the
+2026-09 parity audit (see docs/COMMISSIONING.md and docs/COMMANDS.md):
 
-### internal/civ (pure, no I/O)
-```go
-type Frame struct { Addr, Ctrl, Cmd byte; Sub *byte; Data []byte }
-func BuildFrame(addr, ctrl, cmd byte, sub int /*-1 none*/, data []byte) []byte // FE FE addr ctrl cmd [sub] data FD
-func ToBCD(freqHz uint64, digits int) []byte   // little-endian packed nibbles
-func FromBCD(b []byte) uint64
-type Mode byte; const (ModeLSB Mode=0x00; ModeUSB=0x01; ModeCW=0x03; ModeRTTY=0x04; ModeFM=0x05)
-func EncodeFreq(freqHz uint64) ([]byte, error) // 5 bytes for IC-910
-```
-Plus constants for all Cn/S_ values above. Table-driven tests: BCD round-trips,
-frame build byte-exact, mode map both directions (incl. quirk flag).
-
-### internal/transport
-```go
-type Transport interface {
-    // Send a raw CI-V frame and return the ACK/NAK + any data bytes read back.
-    Transceive(frame []byte, wantData bool) (ack bool, resp []byte, err error)
-    Close() error
-}
-// Serial implements Transport over /dev/ttyUSB* (8N1, configurable baud).
-type Serial struct { Path string; Baud int; Addr byte }
-// FakeRig implements Transport and emulates IC-910 responses for CI-free tests.
-type FakeRig struct{ /* state: freq, mode, vfo, ptt, dcd, meters… */ }
-```
-Single-writer FIFO queue + transceive listener goroutine that parses radio-pushed
-(transceive) events and invokes a callback. Tests against FakeRig only (no live port).
-
-### internal/rig — authoritative state engine + shared Command interface
-This is the single dispatch surface both `internal/api` and `internal/rigctld` use.
-```go
-type VFO int; const (VFOA, VFOMB, VFOMain, VFOSub, VFOMem VFO)
-type Rig struct { /* caps, transport, state cache, writer queue, event bus */ }
-// Command is the shared op interface. Every method returns (T, error).
-type Command interface {
-    GetFreq(vfo VFO) (uint64, error);  SetFreq(vfo VFO, hz uint64) error
-    GetMode(vfo VFO) (civ.Mode, pbwidth int, error); SetMode(vfo VFO, m civ.Mode, pb int) error
-    GetVFO() (VFO, error); SetVFO(v VFO) error; XCHG() error
-    SetPTT(on bool) error; GetPTT() (bool, error); GetDCD() (bool, error) // PTT gated by caller policy
-    SetSplit(mode SplitMode) error; GetSplit() (SplitMode, error)
-    SetRIT(hz int) error; GetRIT() (int, error); SetXIT(hz int) error; GetXIT() (int, error)
-    SetAnt(n int) error; GetAnt() (int, error)
-    SetAtt(dB int) error; GetAtt() (int, error)
-    SetFunc(f Func, on bool) error; GetFunc(f Func) (bool, error)
-    SetLevel(l Level, v int) error; GetLevel(l Level) (int, error)
-    GetMeter(m Meter) (int, error) // S/SWR/ALC/COMP
-    SetCTCSS(tone float64) error; GetCTCSS() (float64, error); SetCTCSSSQL(on bool) error
-    SetDCS(code int) error; GetDCS() (int, error)
-    SetRptrShift(s Shift) error; SetRptrOffs(hz int) error; GetRptrOffs() (int, error)
-    SetMem(n int) error; GetMem() (int, error); WriteMem() error; Mem2VFO() error; ClearMem() error
-    Scan(op ScanOp) error; VFOOp(op VFOOp) error
-    SetPower(pwr PowerState) error; GetPower() (PowerState, error)
-    SendMorse(s string) error; SendDTMF(d string) error
-    Reset() error
-    // Delta (Phase 3)
-    SatMode(on bool) error; GetSatMode() (bool, error); SetSatMem(n int) error; ReadSatMem(n int)(SatMem,error); WriteSatMem(n int,m SatMem)error
-    BandScope(on bool) error; GetBandScope() (bool, error); SetSweepInterval(s int) error
-}
-```
-State engine: authoritative cache of freq/mode/vfo/ptt/dcd/levels/funcs; event
-invalidation on set; transceive-event reconciliation (radio pushed changes update
-cache + broadcast); full re-read resync on reconnect. WS/event bus hook for
-`internal/api`. PTT methods must consult a `PTTPolicy` gate so callers can forbid
-live PTT (maintainer constraint).
+- `internal/civ` — framing (`BuildFrame`, `SplitFrame`, `IsAsync`), BCD codecs
+  (`ToBCD`/`FromBCD` little-endian for frequencies and offsets, `ToBCDBE`/`FromBCDBE`
+  big-endian for levels, tones and memory numbers), constants, and the frame classifiers
+  `IsReadOnlyFrame` / `IsPTTWrite` / `IsTransmitFrame`.
+- `internal/transport` — `Transport{Transceive(frame) (Reply, error); SetAsyncHandler; Close}`.
+  `Link` implements Hamlib `icom_one_transaction` + `icom_transaction`: a reader
+  goroutine splits the byte stream into frames (FE FE … FD|FC, preamble repair), sends
+  broadcasts (to 0x00) to the async handler, and offers the rest to the one in-flight
+  transaction, which discards its own echo, ignores other controllers' traffic and
+  replies to other commands, treats the 6-byte `FB`/`FA` frames as ACK/NAK, requires the
+  command (and sub-command) to match, drains stale replies before sending, and retries
+  timeouts/collisions (1 s, 3 retries). `Guard`s (`ReadOnlyGuard`, `NoTransmitGuard`)
+  refuse frames before they are written. `Serial` = `Link` over termios2 with automatic
+  reopen; `FakeRig` = byte-level emulator of the commissioned radio; `OpenPTY` for
+  pty-based tests and `civ-guard`.
+- `internal/rig` — `Rig` + `Session`. Every operation runs inside `Rig.Do(func(*Session))`
+  under one operation lock (rigctld's global mutex), so multi-frame sequences
+  (select VFO → set → restore) are atomic. `Rig.DoHamlib` sessions apply Hamlib
+  `vfo_fixup` (Main/Sub → A/B outside satellite mode) for the rigctld surface. Errors are
+  `*rig.Error{Code}` carrying Hamlib codes (`rig.CodeOf`). Radio-pushed frames reconcile
+  the cache and publish `rig.Event`s on the `Bus`.
+- `internal/rigctld` — port of `rigctl_parse.c`/`rigctld.c` (stream parser, `test_list`
+  table, handlers, ERP, handshake, password, VFO mode).
+- `internal/api`, `internal/preset`, `internal/rigctlclient`, `web/` — modern surfaces.
 
 ## Testing rules
-- Fake-rig only; NEVER open /dev/ttyUSB0 in tests or without explicit approval.
-- PTT: unit/integration tests may drive FakeRig PTT; live PTT is gated on approval.
-- `go build ./...` and `go test ./...` must pass (GOROOT=/usr/lib/go-1.24).
+- Tests never open /dev/ttyUSB0. They use `FakeRig` (in-memory or over a pty).
+- Live validation is read-only and goes through `civ-guard`; never send PTT/transmit
+  commands to the real radio.
+- `go build ./...`, `go vet ./...` and `go test -race ./...` must pass.

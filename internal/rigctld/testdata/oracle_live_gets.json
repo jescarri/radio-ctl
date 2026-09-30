@@ -1,0 +1,225 @@
+{
+ "source": "Hamlib 4.6.2 rigctld -m 3044 against the live IC-910 via civ-guard (read-only), 2026-09-29. Radio: 146.940 MHz FM, 600 kHz offset, 88.5 Hz tone. Entries marked guard_artifact=true failed only because civ-guard blocked a VFO-select write Hamlib issues internally.",
+ "entries": [
+  {
+   "cmd": "f",
+   "resp": "146940000\n"
+  },
+  {
+   "cmd": "m",
+   "resp": "FM\n15000\n"
+  },
+  {
+   "cmd": "v",
+   "resp": "RPRT -11\n"
+  },
+  {
+   "cmd": "t",
+   "resp": "0\n"
+  },
+  {
+   "cmd": "s",
+   "resp": "0\nNone\n"
+  },
+  {
+   "cmd": "j",
+   "resp": "RPRT -11\n"
+  },
+  {
+   "cmd": "z",
+   "resp": "RPRT -11\n"
+  },
+  {
+   "cmd": "o",
+   "resp": "600000\n"
+  },
+  {
+   "cmd": "r",
+   "resp": "RPRT -11\n"
+  },
+  {
+   "cmd": "c",
+   "resp": "885\n"
+  },
+  {
+   "cmd": "d",
+   "resp": "RPRT -11\n"
+  },
+  {
+   "cmd": "e",
+   "resp": "RPRT -11\n"
+  },
+  {
+   "cmd": "n",
+   "resp": "RPRT -9\n"
+  },
+  {
+   "cmd": "i",
+   "resp": "0\n"
+  },
+  {
+   "cmd": "x",
+   "resp": "\n0\n"
+  },
+  {
+   "cmd": "l AF",
+   "resp": "0.188235\n"
+  },
+  {
+   "cmd": "l STRENGTH",
+   "resp": "-51\n"
+  },
+  {
+   "cmd": "l KEYSPD",
+   "resp": "17\n"
+  },
+  {
+   "cmd": "u TSQL",
+   "resp": "0\n"
+  },
+  {
+   "cmd": "u FBKIN",
+   "resp": "0\n"
+  },
+  {
+   "cmd": "\\get_dcd",
+   "resp": "0\n"
+  },
+  {
+   "cmd": "\\get_powerstat",
+   "resp": "1\n"
+  },
+  {
+   "cmd": "\\get_info",
+   "resp": "None\n"
+  },
+  {
+   "cmd": "\\get_vfo_list",
+   "resp": "VFOA VFOB SubA SubB MainA MainB Sub Main MEM \u0000\n"
+  },
+  {
+   "cmd": "\\get_modes",
+   "resp": "CW USB LSB FM\u0000\nBandwidths:\n\tCW\tNormal: 2.3000 kHz,\tNarrow: 600.0 Hz,\tWide: 0.0 Hz\n\tUSB\tNormal: 2.3000 kHz,\tNarrow: 0.0 Hz,\tWide: 0.0 Hz\n\tLSB\tNormal: 2.3000 kHz,\tNarrow: 0.0 Hz,\tWide: 0.0 Hz\n\tFM\tNormal: 15.0000 kHz,\tNarrow: 6.0000 kHz,\tWide: 0.0 Hz\n\tCWR\tNormal: 2.3000 kHz,\tNarrow: 0.0 Hz,\tWide: 0.0 Hz"
+  },
+  {
+   "cmd": "\\get_lock_mode",
+   "resp": "0\nRPRT 0\n"
+  },
+  {
+   "cmd": "\\get_separator",
+   "resp": "0xa\nRPRT 0\n"
+  },
+  {
+   "cmd": "\\hamlib_version",
+   "resp": "rigctl(d), Hamlib 4.6.2 2025-02-09T21:03:50Z SHA=870364 64-bit\n\nCopyright (C) 2000-2012 Stephane Fillod\nCopyright (C) 2000-2003 Frank Singleton\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\nRPRT 0\n"
+  },
+  {
+   "cmd": "\\get_vfo_info Main",
+   "resp": "146940000\nNone\n0\n0\n0\nRPRT -9\n"
+  },
+  {
+   "cmd": "\\get_rig_info",
+   "resp": "RPRT -9\n"
+  },
+  {
+   "cmd": "\\get_trn",
+   "resp": "RPRT -18\n"
+  },
+  {
+   "cmd": "a",
+   "resp": "RPRT -18\n"
+  },
+  {
+   "cmd": "y 0",
+   "resp": "RPRT -11\n"
+  },
+  {
+   "cmd": "\\get_ctcss_sql",
+   "resp": "885\n"
+  },
+  {
+   "cmd": "\\get_dcs_sql",
+   "resp": "RPRT -11\n"
+  },
+  {
+   "cmd": "+f",
+   "resp": "get_freq:\nFrequency: 146940000\nRPRT 0\n"
+  },
+  {
+   "cmd": ";f",
+   "resp": "get_freq:;Frequency: 146940000;RPRT 0\n"
+  },
+  {
+   "cmd": "|f",
+   "resp": "get_freq:|Frequency: 146940000|RPRT 0\n"
+  },
+  {
+   "cmd": "+m",
+   "resp": "get_mode:\nMode: FM\nPassband: 15000\nRPRT 0\n"
+  },
+  {
+   "cmd": ";m",
+   "resp": "get_mode:;Mode: FM;Passband: 15000;RPRT 0\n"
+  },
+  {
+   "cmd": "+l AF",
+   "resp": "get_level: AF\n0.188235\nRPRT 0\n"
+  },
+  {
+   "cmd": "+\\get_freq",
+   "resp": "get_freq:\nFrequency: 146940000\nRPRT 0\n"
+  },
+  {
+   "cmd": "+v",
+   "resp": "get_vfo:\nRPRT -11\n"
+  },
+  {
+   "cmd": "+s",
+   "resp": "get_split_vfo:\nSplit: 0\nTX VFO: None\nRPRT 0\n"
+  },
+  {
+   "cmd": "+\\get_vfo_info Main",
+   "resp": "get_vfo_info: Main\nFreq: 146940000\nMode: None\nWidth: 0\nSplit: 0\nSatMode: 0\nRPRT -9\n"
+  },
+  {
+   "cmd": "+t",
+   "resp": "get_ptt:\nPTT: 0\nRPRT 0\n"
+  },
+  {
+   "cmd": "+\\hamlib_version",
+   "resp": "hamlib_version:\nrigctl(d), Hamlib 4.6.2 2025-02-09T21:03:50Z SHA=870364 64-bit\n\nCopyright (C) 2000-2012 Stephane Fillod\nCopyright (C) 2000-2003 Frank Singleton\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\nRPRT 0\n"
+  },
+  {
+   "cmd": "+\\dump_caps",
+   "resp": "dump_caps:\nCaps dump for model: 3044\nModel name:\tIC-910\nMfg name:\tIcom\nHamlib version:\tHamlib 4.6.2 2025-02-09T21:03:50Z SHA=870364 64-bit\nBackend version:\t20250107.2\nBackend copyright:\tLGPL\nBackend status:\tStable\nRig type:\tOther Receiver Transmitter Transceiver \nPTT type:\tNone\nDCD type:\tRig capable\nPort type:\tRS-232\nSerial speed: 300..19200 baud, 8N1, ctrl=NONE\nWrite delay: 0ms, timeout 1000ms, 3 retry\nPost write delay: 0ms\nHas targetable VFO: N\nTargetable features: None\nHas async data support: N\nAnnounce: 0x0\nMax RIT: -0.0kHz/+0.0kHz\nMax XIT: -0.0kHz/+0.0kHz\nMax IF-SHIFT: -0.0kHz/+0.0kHz\nPreamp: 20dB\nAttenuator: 20dB\nAGC levels: 9=NONE\nCTCSS: 67.0 69.3 71.9 74.4 77.0 79.7 82.5 85.4 88.5 91.5 94.8 97.4 100.0 103.5 107.2 110.9 114.8 118.8 123.0 127.3 131.8 136.5 141.3 146.2 151.4 156.7 159.8 162.2 165.5 167.9 171.3 173.8 177.3 179.9 183.5 186.2 189.9 192.8 196.6 199.5 203.5 206.5 210.7 218.1 225.7 229.1 233.6 241.8 250.3 254.1 Hz, 50 tones\nDCS: None\nGet functions: NB COMP VOX TONE TSQL FBKIN ANF NR AFC SATMODE SCOPE \nSet functions: NB COMP VOX TONE TSQL FBKIN ANF NR AFC SATMODE SCOPE RESUME \nExtra functions:\nGet level: PREAMP(0..20/10) ATT(0..12/0) VOXDELAY(0..20/1) AF(0.000000..1.000000/0.003922) RF(0.000000..1.000000/0.003922) SQL(0.000000..1.000000/0.003922) IF(-1200..1200/20) NR(0.000000..1.000000/0.066667) CWPITCH(300..900/5) RFPOWER(0.050000..1.000000/0.003922) MICGAIN(0.000000..1.000000/0.003922) KEYSPD(4..60/1) COMP(0.000000..1.000000/0.010000) VOXGAIN(0.000000..1.000000/0.003922) ANTIVOX(0.000000..1.000000/0.003922) RAWSTR(0..255/0) \nSet level: PREAMP(0..20/10) ATT(0..12/0) VOXDELAY(0..20/1) AF(0.000000..1.000000/0.003922) RF(0.000000..1.000000/0.003922) SQL(0.000000..1.000000/0.003922) IF(-1200..1200/20) NR(0.000000..1.000000/0.066667) CWPITCH(300..900/5) RFPOWER(0.050000..1.000000/0.003922) MICGAIN(0.000000..1.000000/0.003922) KEYSPD(4..60/1) COMP(0.000000..1.000000/0.010000) VOXGAIN(0.000000..1.000000/0.003922) ANTIVOX(0.000000..1.000000/0.003922) \nExtra levels:\nGet parameters: \nSet parameters: \nExtra parameters:\nMode list:  CW USB LSB FM\nVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \nVFO Ops: CPY XCHG FROM_VFO TO_VFO MCL \nScan Ops: MEM \nNumber of banks:\t0\nMemory name desc size:\t0\nMemories:\n\t1..99:   \tMEM\n\t  Mem caps: \n\t100..105:   \tEDGE\n\t  Mem caps: \n\t106..106:   \tCALL\n\t  Mem caps: \nTX ranges #1 for TBD:\n\t144000000 Hz - 148000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t\tLow power: 5 W, High power: 100 W\n\t430000000 Hz - 450000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t\tLow power: 5 W, High power: 75 W\n\t1240000000 Hz - 1300000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t\tLow power: 0 W, High power: 0 W\nRX ranges #1 for TBD:\n\t144000000 Hz - 148000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t430000000 Hz - 450000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t1240000000 Hz - 1300000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\nTX ranges #2 for TBD:\n\t144000000 Hz - 146000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t\tLow power: 5 W, High power: 100 W\n\t430000000 Hz - 440000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t\tLow power: 5 W, High power: 75 W\n\t1240000000 Hz - 1300000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t\tLow power: 0 W, High power: 0 W\nRX ranges #2 for TBD:\n\t144000000 Hz - 146000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t430000000 Hz - 440000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\n\t1240000000 Hz - 1300000000 Hz\n\t\tVFO list: VFOA VFOB SubA SubB MainA MainB Sub Main MEM \n\t\tMode list:  CW USB LSB FM\n\t\tAntenna list: ANT_NONE\nTX ranges #3 for TBD:\nRX ranges #3 for TBD:\nTX ranges #4 for TBD:\nRX ranges #4 for TBD:\nTX ranges #5 for TBD:\nRX ranges #5 for TBD:\nTX ranges #1 status for TBD:\tOK (0)\nRX ranges #1 status for TBD:\tOK (0)\nTX ranges #2 status for TBD:\tOK (0)\nRX ranges #2 status for TBD:\tOK (0)\nTX ranges #3 status for TBD:\tOK (0)\nRX ranges #3 status for TBD:\tOK (0)\nTX ranges #4 status for TBD:\tOK (0)\nRX ranges #4 status for TBD:\tOK (0)\nTX ranges #5 status for TBD:\tOK (0)\nRX ranges #5 status for TBD:\tOK (0)\nTuning steps:\n\t1.0 Hz:   \t CW USB LSB\n\t10.0 Hz:   \t CW USB LSB\n\t50.0 Hz:   \t CW USB LSB\n\t100.0 Hz:   \t CW USB LSB\n\t100.0 Hz:   \t FM\n\t5.0000 kHz:   \t FM\n\t6.2500 kHz:   \t FM\n\t10.0000 kHz:   \t FM\n\t12.5000 kHz:   \t FM\n\t20.0000 kHz:   \t FM\n\t25.0000 kHz:   \t FM\n\t100.0000 kHz:   \t FM\nTuning steps status:\tOK (0)\nFilters:\n\t2.3000 kHz:   \t CW USB LSB\n\t600.0 Hz:   \t CW\n\t15.0000 kHz:   \t FM\n\t6.0000 kHz:   \t FM\nBandwidths:\n\tCW\tNormal: 2.3000 kHz,\tNarrow: 600.0 Hz,\tWide: 0.0 Hz\n\tUSB\tNormal: 2.3000 kHz,\tNarrow: 0.0 Hz,\tWide: 0.0 Hz\n\tLSB\tNormal: 2.3000 kHz,\tNarrow: 0.0 Hz,\tWide: 0.0 Hz\n\tFM\tNormal: 15.0000 kHz,\tNarrow: 6.0000 kHz,\tWide: 0.0 Hz\n\tCWR\tNormal: 2.3000 kHz,\tNarrow: 0.0 Hz,\tWide: 0.0 Hz\nSpectrum scopes: None\nSpectrum modes: \nSpectrum spans: \nSpectrum averaging modes: \nSpectrum attenuator: None\nHas priv data:\tY\nHas Init:\tY\nHas Cleanup:\tY\nHas Open:\tY\nHas Close:\tY\nCan set Conf:\tY\nCan get Conf:\tY\nCan set Frequency:\tY\nCan get Frequency:\tY\nCan set Mode:\tY\nCan get Mode:\tY\nCan set VFO:\tY\nCan get VFO:\tN\nCan set PTT:\tY\nCan get PTT:\tY\nCan get DCD:\tY\nCan set Repeater Duplex:\tY\nCan get Repeater Duplex:\tN\nCan set Repeater Offset:\tY\nCan get Repeater Offset:\tY\nCan set Split Freq:\tY\nCan get Split Freq:\tY\nCan set Split Mode:\tY\nCan get Split Mode:\tY\nCan set Split VFO:\tY\nCan get Split VFO:\tN\nCan set Tuning Step:\tY\nCan get Tuning Step:\tY\nCan set RIT:\tN\nCan get RIT:\tN\nCan set XIT:\tN\nCan get XIT:\tN\nCan set CTCSS:\tY\nCan get CTCSS:\tY\nCan set DCS:\tN\nCan get DCS:\tN\nCan set CTCSS Squelch:\tY\nCan get CTCSS Squelch:\tY\nCan set DCS Squelch:\tN\nCan get DCS Squelch:\tN\nCan set Power Stat:\tN\nCan get Power Stat:\tN\nCan Reset:\tN\nCan get Ant:\tN\nCan set Ant:\tN\nCan set Transceive:\tE\nCan get Transceive:\tN\nCan set Func:\tY\nCan get Func:\tY\nCan set Level:\tY\nCan get Level:\tY\nCan set Param:\tN\nCan get Param:\tN\nCan send DTMF:\tN\nCan recv DTMF:\tN\nCan send Morse:\tN\nCan stop Morse:\tN\nCan wait Morse:\tN\nCan send Voice:\tN\nCan decode Events:\tY\nCan set Bank:\tN\nCan set Mem:\tY\nCan get Mem:\tN\nCan set Channel:\tE\nCan get Channel:\tE\nCan ctl Mem/VFO:\tY\nCan Scan:\tY\nCan get Info:\tN\nCan get power2mW:\tN\nCan get mW2power:\tN\n\nOverall backend warnings: 0   \nRPRT 0\n"
+  },
+  {
+   "cmd": "q",
+   "resp": "RPRT 0\n"
+  },
+  {
+   "cmd": "l FOO",
+   "resp": "RPRT -1\n"
+  },
+  {
+   "cmd": "M ?",
+   "resp": " CW USB LSB FM\nRPRT 0\n"
+  },
+  {
+   "cmd": "L ?",
+   "resp": "PREAMP ATT VOXDELAY AF RF SQL IF NR CWPITCH RFPOWER MICGAIN KEYSPD COMP VOXGAIN ANTIVOX \nRPRT 0\n"
+  },
+  {
+   "cmd": "U ?",
+   "resp": "NB COMP VOX TONE TSQL FBKIN ANF NR AFC SATMODE SCOPE RESUME \nRPRT 0\n"
+  },
+  {
+   "cmd": "G ?",
+   "resp": "CPY XCHG FROM_VFO TO_VFO MCL \nRPRT 0\n"
+  },
+  {
+   "cmd": "\\get_mode_bandwidths FM",
+   "resp": "Mode=FM\nNormal=15000Hz\nNarrow=6000Hz\nWide=0HzRPRT 0\n"
+  }
+ ]
+}

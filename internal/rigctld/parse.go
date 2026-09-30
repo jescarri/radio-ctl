@@ -1,92 +1,106 @@
 package rigctld
 
-import "strings"
-
-// Token limits per PLAN.md §1.5 (upstream rigctl_parse.c): max arg token
-// 511 chars, command name 32.
-const (
-	maxCmdName  = 32
-	maxArgToken = 511
+import (
+	"bufio"
+	"errors"
+	"strings"
 )
 
-// erpMode is the Extended Response Protocol state for ONE command only; it
-// auto-resets after each line (no persistent ERP state, PLAN.md §1.5).
-type erpMode int
-
+// Limits from rigctl_parse.c: MAXNAMSIZ 32 (command names are read with
+// "%31s") and MAXARGSZ 511 (arguments are read with "%510s").
 const (
-	erpOff       erpMode = iota // no prefix: plain records + RPRT/OK-ERR line
-	erpNewline                  // '+' : data records keep their newline separators
-	erpSemicolon                // ';' : data records joined into a single line
-	erpPipe                     // '|' : like ';', alternate join separator
+	maxName = 31
+	maxArg  = 510
 )
 
-// parsedLine is the tokenizer output for one client line.
-type parsedLine struct {
-	// token is the command token as sent: a short form ("f", "F") or a
-	// long name without its leading backslash ("get_freq"). Resolved by
-	// the dispatch table, not here.
-	token string
-	// args are the remaining whitespace-separated tokens (VFO-mode token
-	// included when present — handlers decide whether they consume it).
-	args []string
-	// erp is the per-command ERP mode from a leading punctuation prefix.
-	erp erpMode
+var errEOF = errors.New("rigctld: client closed")
+
+// stream emulates the stdio calls rigctl_parse makes on the socket: fgetc,
+// fscanf("%Ns") and fgets. Upstream is not line oriented — a command's
+// arguments are simply the next whitespace-separated tokens, wherever they
+// are — and this reader reproduces that.
+type stream struct {
+	br *bufio.Reader
 }
 
-// parseLine splits a client line into an ERP prefix, command token, and arg
-// tokens. It reports ok=false when a token exceeds the upstream limits
-// (rejected with EINVAL by the caller) — truncation is deliberately NOT
-// used because a truncated long name could silently become a different,
-// known command.
-func parseLine(line string) (parsedLine, bool) {
-	fields := strings.Fields(line)
-	if len(fields) == 0 {
-		return parsedLine{}, false
+func (s *stream) getc() (byte, error) {
+	b, err := s.br.ReadByte()
+	if err != nil {
+		return 0, errEOF
 	}
+	return b, nil
+}
 
-	var p parsedLine
-	first := fields[0]
+func isSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
+}
 
-	// ERP prefix: a leading punctuation char on the command token enables
-	// ERP for that one command only ('+' newline records, ';'/'|' joined).
-	switch first[0] {
-	case '+':
-		p.erp = erpNewline
-		first = first[1:]
-	case ';':
-		p.erp = erpSemicolon
-		first = first[1:]
-	case '|':
-		p.erp = erpPipe
-		first = first[1:]
-	}
-	if first == "" {
-		return parsedLine{}, false // bare punctuation: malformed
-	}
-
-	// Long name: `\name` (set_/get_ prefixes resolved by the table).
-	if first[0] == '\\' {
-		name := first[1:]
-		if len(name) > maxCmdName {
-			return parsedLine{}, false
+// token is fscanf("%Ns"): skip leading whitespace, read up to max
+// non-whitespace bytes, leave the delimiter unread.
+func (s *stream) token(max int) (string, error) {
+	var b byte
+	var err error
+	for {
+		if b, err = s.getc(); err != nil {
+			return "", err
 		}
-		p.token = name
-	} else {
-		// Short form: a single letter (uppercase = set, lowercase = get,
-		// e.g. "F" = set_freq). Any other token is a command-name candidate; the dispatcher decides
-		// known vs unknown (unknown stays silent per PLAN.md §6, so parsing
-		// must not reject it as malformed).
-		if len(first) > maxCmdName {
-			return parsedLine{}, false
+		if !isSpace(b) {
+			break
 		}
-		p.token = first
 	}
+	out := []byte{b}
+	for len(out) < max {
+		c, err := s.br.ReadByte()
+		if err != nil {
+			break
+		}
+		if isSpace(c) {
+			_ = s.br.UnreadByte()
+			break
+		}
+		out = append(out, c)
+	}
+	return string(out), nil
+}
 
-	for _, a := range fields[1:] {
-		if len(a) > maxArgToken {
-			return parsedLine{}, false
+// line is fgets(buf, 511): read through the next newline (inclusive) or 510
+// bytes.
+func (s *stream) line() (string, error) {
+	var out []byte
+	for len(out) < maxArg {
+		c, err := s.br.ReadByte()
+		if err != nil {
+			if len(out) == 0 {
+				return "", errEOF
+			}
+			break
 		}
-		p.args = append(p.args, a)
+		out = append(out, c)
+		if c == '\n' {
+			break
+		}
 	}
-	return p, true
+	return string(out), nil
+}
+
+// discardLine drops input up to and including the next newline.
+func (s *stream) discardLine() {
+	for {
+		c, err := s.br.ReadByte()
+		if err != nil || c == '\n' || c == '\r' {
+			return
+		}
+	}
+}
+
+// ispunct matches C ispunct for ASCII.
+func ispunct(b byte) bool {
+	return (b >= '!' && b <= '/') || (b >= ':' && b <= '@') || (b >= '[' && b <= '`') || (b >= '{' && b <= '~')
+}
+
+// stripQuotes is rigctl_parse strip_quotes: remove one leading and one
+// trailing double quote.
+func stripQuotes(s string) string {
+	s = strings.TrimPrefix(s, "\"")
+	return strings.TrimSuffix(s, "\"")
 }

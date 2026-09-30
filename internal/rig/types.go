@@ -1,260 +1,259 @@
 package rig
 
 import (
-	"fmt"
+	"strings"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 )
 
-// VFO identifies the active receiver/transmitter bank. Values mirror the
-// CI-V C_SET_VFO sub-command bytes where applicable.
-type VFO int
+// VFO uses Hamlib's vfo_t bit values (include/hamlib/rig.h) so the rigctld
+// surface maps names and masks one-to-one.
+type VFO uint32
 
 const (
-	VFOA    VFO = 0x00 // VFO A (S_VFO_A).
-	VFOMB   VFO = 0x01 // VFO B (S_VFO_B).
-	VFOMain VFO = 0xD0 // MAIN VFO (S_VFO_MAIN).
-	VFOSub  VFO = 0xD1 // SUB VFO (S_VFO_SUB).
-	VFOMem  VFO = 0x80 // Memory channel mode (no direct C_SET_VFO sub; selected via C_SET_MEM).
+	VFONone  VFO = 0
+	VFOA     VFO = 1 << 0
+	VFOB     VFO = 1 << 1
+	VFOOther VFO = 1 << 5
+	VFOSubA  VFO = 1 << 21
+	VFOSubB  VFO = 1 << 22
+	VFOMainA VFO = 1 << 23
+	VFOMainB VFO = 1 << 24
+	VFOSub   VFO = 1 << 25
+	VFOMain  VFO = 1 << 26
+	VFOVFO   VFO = 1 << 27
+	VFOMem   VFO = 1 << 28
+	VFOCurr  VFO = 1 << 29
+	vfoTXFlg VFO = 1 << 30
+	VFOTX    VFO = vfoTXFlg | VFOCurr
+	VFORX    VFO = VFOCurr
+	VFOAll   VFO = 0xffffffff
 )
 
-// String returns the human-readable VFO name.
+// IC910VFOs is the IC-910 VFO list (Hamlib IC910_VFO_ALL) = 0x17e00003.
+const IC910VFOs = VFOA | VFOB | VFOMain | VFOSub | VFOMem | VFOMainA | VFOMainB | VFOSubA | VFOSubB
+
+// vfoNames mirrors Hamlib src/misc.c vfo_str[] in order (lookup is first-match
+// both ways, so "1" parses to VFOA but VFOA prints as "VFOA").
+var vfoNames = []struct {
+	v VFO
+	s string
+}{
+	{VFOA, "VFOA"}, {VFOB, "VFOB"}, {1 << 2, "VFOC"}, {VFOCurr, "currVFO"},
+	{VFOMem, "MEM"}, {VFOVFO, "VFO"}, {VFOTX, "TX"}, {VFORX, "RX"},
+	{VFOMain, "Main"}, {VFOMainA, "MainA"}, {VFOMainB, "MainB"}, {1 << 31, "MainC"},
+	{VFOSub, "Sub"}, {VFOSubA, "SubA"}, {VFOSubB, "SubB"}, {1 << 3, "SubC"},
+	{VFONone, "None"}, {VFOOther, "otherVFO"}, {VFOAll, "AllVFOs"}, {VFOA, "1"},
+}
+
+// String returns the Hamlib name (rig_strvfo); unknown values print "".
 func (v VFO) String() string {
-	switch v {
-	case VFOA:
-		return "A"
-	case VFOMB:
-		return "B"
-	case VFOMain:
-		return "MAIN"
-	case VFOSub:
-		return "SUB"
-	case VFOMem:
-		return "MEM"
-	default:
-		return fmt.Sprintf("VFO(0x%02X)", int(v))
+	for _, n := range vfoNames {
+		if n.v == v {
+			return n.s
+		}
 	}
+	return ""
 }
 
-// vfoSub maps a VFO to its C_SET_VFO sub-command byte. VFOMem has no direct
-// sub (memory mode is entered with C_SET_MEM); it returns false.
-func (v VFO) vfoSub() (byte, bool) {
-	switch v {
-	case VFOA:
-		return civ.S_VFO_A, true
-	case VFOMB:
-		return civ.S_VFO_B, true
-	case VFOMain:
-		return civ.S_VFO_MAIN, true
-	case VFOSub:
-		return civ.S_VFO_SUB, true
-	default:
-		return 0, false
+// ParseVFO parses a Hamlib VFO name (rig_parse_vfo, case-sensitive). Unknown
+// names return VFONone. The legacy radio-ctl spellings A/B/MAIN/SUB are also
+// accepted for the HTTP API.
+func ParseVFO(s string) VFO {
+	for _, n := range vfoNames {
+		if n.s == s {
+			return n.v
+		}
 	}
+	switch strings.ToUpper(s) {
+	case "A":
+		return VFOA
+	case "B":
+		return VFOB
+	case "MAIN":
+		return VFOMain
+	case "SUB":
+		return VFOSub
+	}
+	return VFONone
 }
 
-// SplitMode is a C_CTL_SPL sub-command (S_SPL_*).
-type SplitMode int
+// Mode is a CI-V mode; ModeNone marks "no mode" (blank memory, unset split).
+type Mode = civ.Mode
 
+// ModeNone is the "no mode" value (Hamlib RIG_MODE_NONE, printed as "").
+const ModeNone Mode = 0xFF
+
+// Hamlib rmode_t bits for the modes the IC-910 can use.
 const (
-	SplitOff     SplitMode = civ.S_SPL_OFF     // Split off.
-	SplitOn      SplitMode = civ.S_SPL_ON      // Split on.
-	SplitSimplex SplitMode = civ.S_SPL_SIMPLEX // Simplex.
-	SplitDupNeg  SplitMode = civ.S_SPL_DUP_NEG // Duplex minus.
-	SplitDupPos  SplitMode = civ.S_SPL_DUP_POS // Duplex plus.
+	HamModeCW   = 0x2
+	HamModeUSB  = 0x4
+	HamModeLSB  = 0x8
+	HamModeRTTY = 0x10
+	HamModeFM   = 0x20
+	HamModeCWR  = 0x80
 )
 
-// valid reports whether the split mode is one of the IC-910 S_SPL_* subs.
-func (s SplitMode) valid() bool {
-	switch s {
-	case SplitOff, SplitOn, SplitSimplex, SplitDupNeg, SplitDupPos:
-		return true
-	}
-	return false
-}
-
-// Func is a C_CTL_FUNC sub-command (S_FUNC_*).
-type Func int
-
-const (
-	FuncPAMP    Func = civ.S_FUNC_PAMP    // Preamp.
-	FuncAGC     Func = civ.S_FUNC_AGC     // AGC.
-	FuncNB      Func = civ.S_FUNC_NB      // Noise blanker.
-	FuncAPF     Func = civ.S_FUNC_APF     // APF.
-	FuncNR      Func = civ.S_FUNC_NR      // Noise reducer.
-	FuncANF     Func = civ.S_FUNC_ANF     // ANF.
-	FuncTONE    Func = civ.S_FUNC_TONE    // CTCSS tone output.
-	FuncTSQL    Func = civ.S_FUNC_TSQL    // Tone SQL.
-	FuncCOMP    Func = civ.S_FUNC_COMP    // Compressor.
-	FuncVOX     Func = civ.S_FUNC_VOX     // VOX.
-	FuncBKIN    Func = civ.S_FUNC_BKIN    // Break-in.
-	FuncAFC     Func = civ.S_FUNC_AFC     // AFC.
-	FuncDIAL_LK Func = civ.S_FUNC_DIAL_LK // Dial lock.
-	FuncSATM    Func = civ.S_FUNC_SATM    // Satellite mode (legacy func path).
-)
-
-// valid reports whether the function is a known S_FUNC_* sub.
-func (f Func) valid() bool {
-	switch f {
-	case FuncPAMP, FuncAGC, FuncNB, FuncAPF, FuncNR, FuncANF, FuncTONE,
-		FuncTSQL, FuncCOMP, FuncVOX, FuncBKIN, FuncAFC, FuncDIAL_LK, FuncSATM:
-		return true
-	}
-	return false
-}
-
-// Level is a C_CTL_LVL sub-command (S_LV_*).
-type Level int
-
-const (
-	LvlAF       Level = civ.S_LV_AF       // Audio filter.
-	LvlRF       Level = civ.S_LV_RF       // RF output.
-	LvlSQL      Level = civ.S_LV_SQL      // Squelch level.
-	LvlIF       Level = civ.S_LV_IF       // IF shift.
-	LvlAPF      Level = civ.S_LV_APF      // APF.
-	LvlNR       Level = civ.S_LV_NR       // Noise reducer.
-	LvlCWPitch  Level = civ.S_LV_CWPITCH  // CW pitch.
-	LvlRFPwr    Level = civ.S_LV_RFPWR    // RF power.
-	LvlMicGain  Level = civ.S_LV_MICGAIN  // Microphone gain.
-	LvlKeySpd   Level = civ.S_LV_KEYSPD   // Key speed.
-	LvlNotchF   Level = civ.S_LV_NOTCHF   // Notch filter frequency.
-	LvlComp     Level = civ.S_LV_COMP     // Compressor.
-	LvlVOXGain  Level = civ.S_LV_VOXGAIN  // VOX gain.
-	LvlAntiVox  Level = civ.S_LV_ANTIVOX  // Anti-VOX.
-	LvlContrast Level = civ.S_LV_CONTRAST // Display contrast.
-	LvlBright   Level = civ.S_LV_BRIGHT   // Display brightness.
-)
-
-// valid reports whether the level is a known S_LV_* sub.
-func (l Level) valid() bool {
-	switch l {
-	case LvlAF, LvlRF, LvlSQL, LvlIF, LvlAPF, LvlNR, LvlCWPitch, LvlRFPwr,
-		LvlMicGain, LvlKeySpd, LvlNotchF, LvlComp, LvlVOXGain, LvlAntiVox,
-		LvlContrast, LvlBright:
-		return true
-	}
-	return false
-}
-
-// Meter is a C_RD_SQSM sub-command (S_METER_*).
-type Meter int
-
-const (
-	MeterSQL  Meter = civ.S_METER_SQL  // Squelch.
-	MeterSML  Meter = civ.S_METER_SML  // Signal meter low.
-	MeterRFML Meter = civ.S_METER_RFML // RF meter low.
-	MeterSWR  Meter = civ.S_METER_SWR  // SWR.
-	MeterALC  Meter = civ.S_METER_ALC  // ALC.
-	MeterCOMP Meter = civ.S_METER_COMP // Compressor.
-)
-
-// valid reports whether the meter is a known S_METER_* sub.
-func (m Meter) valid() bool {
+// ModeName is the Hamlib mode string (rig_strrmode).
+func ModeName(m Mode) string {
 	switch m {
-	case MeterSQL, MeterSML, MeterRFML, MeterSWR, MeterALC, MeterCOMP:
-		return true
+	case civ.ModeLSB:
+		return "LSB"
+	case civ.ModeUSB:
+		return "USB"
+	case civ.ModeCW:
+		return "CW"
+	case civ.ModeRTTY:
+		return "RTTY"
+	case civ.ModeFM:
+		return "FM"
 	}
-	return false
+	return ""
 }
 
-// PowerState is a C_SET_PWR sub-command (S_PWR_*).
-type PowerState int
-
-const (
-	PwrOff     PowerState = civ.S_PWR_OFF     // RF off.
-	PwrOn      PowerState = civ.S_PWR_ON      // RF on.
-	PwrStandby PowerState = civ.S_PWR_STANDBY // Standby.
-)
-
-// valid reports whether the power state is a known S_PWR_* sub.
-func (p PowerState) valid() bool {
-	switch p {
-	case PwrOff, PwrOn, PwrStandby:
-		return true
-	}
-	return false
-}
-
-// ScanOp is a C_CTL_SCAN sub-command (S_SCAN_*).
-type ScanOp int
-
-const (
-	ScanStop       ScanOp = civ.S_SCAN_STOP       // Stop scan.
-	ScanStartMem   ScanOp = civ.S_SCAN_START_MEM  // Start memory scan.
-	ScanProg       ScanOp = civ.S_SCAN_PROG       // Program scan.
-	ScanResumeOff  ScanOp = civ.S_SCAN_RESUME_OFF // Resume off.
-	ScanResumeOn   ScanOp = civ.S_SCAN_RESUME_ON  // Resume on.
-)
-
-// valid reports whether the scan op is a known S_SCAN_* sub.
-func (s ScanOp) valid() bool {
+// ParseMode parses a Hamlib mode string (rig_parse_mode, case-sensitive).
+// ok is false for names this radio cannot use.
+func ParseMode(s string) (Mode, bool) {
 	switch s {
-	case ScanStop, ScanStartMem, ScanProg, ScanResumeOff, ScanResumeOn:
-		return true
+	case "LSB":
+		return civ.ModeLSB, true
+	case "USB":
+		return civ.ModeUSB, true
+	case "CW":
+		return civ.ModeCW, true
+	case "RTTY":
+		return civ.ModeRTTY, true
+	case "FM":
+		return civ.ModeFM, true
 	}
-	return false
+	return ModeNone, false
 }
 
-// VFOOp selects or manipulates the active VFO via C_SET_VFO.
-type VFOOp int
-
+// Passband constants (Hamlib RIG_PASSBAND_NORMAL / RIG_PASSBAND_NOCHANGE).
 const (
-	VFOSelectA    VFOOp = 0 // Select VFO A.
-	VFOSelectB    VFOOp = 1 // Select VFO B.
-	VFOSelectMain VFOOp = 2 // Select MAIN.
-	VFOSelectSub  VFOOp = 3 // Select SUB.
-	VFOExchange   VFOOp = 4 // Exchange MAIN/SUB (S_VFO_XCHG).
+	PassbandNormal   = 0
+	PassbandNoChange = -1
 )
 
-// vfoOpSub maps a VFOOp to its C_SET_VFO sub-command byte.
-func (op VFOOp) vfoOpSub() (byte, bool) {
-	switch op {
-	case VFOSelectA:
-		return civ.S_VFO_A, true
-	case VFOSelectB:
-		return civ.S_VFO_B, true
-	case VFOSelectMain:
-		return civ.S_VFO_MAIN, true
-	case VFOSelectSub:
-		return civ.S_VFO_SUB, true
-	case VFOExchange:
-		return civ.S_VFO_XCHG, true
-	default:
-		return 0, false
-	}
-}
+// Split is the split state as Hamlib reports it.
+type Split int
 
-// Shift is the repeater shift direction (CTCSS/DCS context).
+const (
+	SplitOff Split = 0
+	SplitOn  Split = 1
+)
+
+// Shift is the repeater shift (rptr_shift_t).
 type Shift int
 
 const (
-	ShiftNone Shift = iota // No shift.
-	ShiftMinus             // Down / minus shift.
-	ShiftPlus              // Up / plus shift.
+	ShiftNone  Shift = 0
+	ShiftMinus Shift = 1
+	ShiftPlus  Shift = 2
 )
 
-// SatMem is one IC-910H satellite memory channel (C_CTL_MEM SATMEM).
-type SatMem struct {
-	Freq uint64   // Hz.
-	Mode civ.Mode // Operating mode.
+// ShiftName is Hamlib rig_strptrshift.
+func (s Shift) String() string {
+	switch s {
+	case ShiftMinus:
+		return "-"
+	case ShiftPlus:
+		return "+"
+	}
+	return "None"
 }
 
-// MemEntry is one tracked memory channel (D4/D10): a frequency + mode, or a
-// blank/empty channel. The IC-910 stores these per channel; we mirror them in
-// the authoritative cache for JSON import/export and structured reads.
-type MemEntry struct {
-	Channel int      `json:"channel"`
-	Freq    uint64   `json:"freq_hz"`
-	Mode    civ.Mode `json:"mode,omitempty"`
-	Blank   bool     `json:"blank"` // true when the channel is empty/unused.
+// ParseShift is Hamlib rig_parse_rptr_shift: "+" and "-" (anything else is
+// no shift).
+func ParseShift(s string) Shift {
+	switch s {
+	case "+":
+		return ShiftPlus
+	case "-":
+		return ShiftMinus
+	}
+	return ShiftNone
 }
 
-// SatellitePair is the uplink/downlink pairing for satellite operation (D2).
-// Convention: downlink = the frequency you receive (satellite transmit),
-// mapped to VFO A; uplink = the frequency you transmit, mapped to VFO B.
-type SatellitePair struct {
-	DownlinkHz   uint64   // Hz, receive (VFO A).
-	DownlinkMode civ.Mode
-	UplinkHz     uint64   // Hz, transmit (VFO B).
-	UplinkMode   civ.Mode
+// VFOOp is a Hamlib vfo_op_t bit.
+type VFOOp uint32
+
+const (
+	OpCPY     VFOOp = 0x1
+	OpXCHG    VFOOp = 0x2
+	OpFromVFO VFOOp = 0x4
+	OpToVFO   VFOOp = 0x8
+	OpMCL     VFOOp = 0x10
+)
+
+// IC910VFOOps is the IC-910 vfo_ops mask (CPY|XCHG|FROM_VFO|TO_VFO|MCL).
+const IC910VFOOps = OpCPY | OpXCHG | OpFromVFO | OpToVFO | OpMCL
+
+var vfoOpNames = []struct {
+	op VFOOp
+	s  string
+}{
+	{OpCPY, "CPY"}, {OpXCHG, "XCHG"}, {OpFromVFO, "FROM_VFO"}, {OpToVFO, "TO_VFO"}, {OpMCL, "MCL"},
+	{0x20, "UP"}, {0x40, "DOWN"}, {0x80, "BAND_UP"}, {0x100, "BAND_DOWN"},
+	{0x200, "LEFT"}, {0x400, "RIGHT"}, {0x800, "TUNE"}, {0x1000, "TOGGLE"},
+}
+
+func (op VFOOp) String() string {
+	for _, n := range vfoOpNames {
+		if n.op == op {
+			return n.s
+		}
+	}
+	return ""
+}
+
+// ParseVFOOp is Hamlib rig_parse_vfo_op (0 when unknown).
+func ParseVFOOp(s string) VFOOp {
+	for _, n := range vfoOpNames {
+		if n.s == s {
+			return n.op
+		}
+	}
+	return 0
+}
+
+// ScanOp is a Hamlib scan_t bit.
+type ScanOp uint32
+
+const (
+	ScanMem  ScanOp = 0x1
+	ScanSlct ScanOp = 0x2
+	ScanPrio ScanOp = 0x4
+	ScanProg ScanOp = 0x8
+	ScanDelt ScanOp = 0x10
+	ScanVFO  ScanOp = 0x20
+	ScanPLT  ScanOp = 0x40
+	ScanStop ScanOp = 0x80
+)
+
+var scanNames = []struct {
+	op ScanOp
+	s  string
+}{
+	{ScanMem, "MEM"}, {ScanSlct, "SLCT"}, {ScanPrio, "PRIO"}, {ScanProg, "PROG"},
+	{ScanDelt, "DELTA"}, {ScanVFO, "VFO"}, {ScanPLT, "PLT"}, {ScanStop, "STOP"},
+}
+
+func (op ScanOp) String() string {
+	for _, n := range scanNames {
+		if n.op == op {
+			return n.s
+		}
+	}
+	return ""
+}
+
+// ParseScan is Hamlib rig_parse_scan (0 when unknown).
+func ParseScan(s string) ScanOp {
+	for _, n := range scanNames {
+		if n.s == s {
+			return n.op
+		}
+	}
+	return 0
 }

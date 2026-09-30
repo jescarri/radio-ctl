@@ -2,120 +2,102 @@ package rigctld
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
-	"io"
-	"log"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
 )
 
-// Server is the rigctld wire-protocol listener. It owns the accept loop and
-// hands each connection to a per-connection goroutine that runs the line
-// reader + dispatcher (PLAN.md §1.5: one detached thread per connection).
+// Server is the rigctld TCP listener over one *rig.Rig.
 type Server struct {
-	cmd rig.Command
-	st  rig.Stateful
+	rig *rig.Rig
 	cfg Config
 
-	log *log.Logger
-
-	ln net.Listener
-
 	mu      sync.Mutex
-	active  int
+	ln      net.Listener
 	conns   map[net.Conn]struct{}
 	closing bool
+
+	// Process-wide state that upstream keeps in statics.
+	chkVFOExecuted atomic.Bool   // chk_vfo_executed: \dump_state key=value block
+	lock           atomic.Bool   // lock_mode: \set_lock_mode
+	separator      atomic.Uint32 // rig_resp_sep: \set_separator
+	twiddle        atomic.Int64
+	cacheMS        atomic.Int64
 }
 
-// New builds a Server over the shared dispatch surface. cmd and st are the
-// same state engine (st embeds cmd); both are required so the server can use
-// Command for per-command ops and Stateful for caps/state queries.
-func New(cmd rig.Command, st rig.Stateful, cfg Config) *Server {
-	cfg = cfg.applyDefaults()
-	return &Server{
-		cmd:   cmd,
-		st:    st,
-		cfg:   cfg,
-		log:   stderrLogger(),
-		conns: make(map[net.Conn]struct{}),
-	}
+// New builds a Server. It does not listen until Listen or Serve.
+func New(r *rig.Rig, cfg Config) *Server {
+	s := &Server{rig: r, cfg: cfg.withDefaults(), conns: map[net.Conn]struct{}{}}
+	s.separator.Store('\n')
+	s.cacheMS.Store(500)
+	return s
 }
 
-// Listen starts the TCP listener (dual-stack when no host is pinned) and
-// runs the accept loop until Close. The accept loop blocks; call from a
-// goroutine or use it as the server's main loop. It returns nil after Close
-// has stopped the loop, or an error if the listener itself fails.
+func (s *Server) lockMode() bool { return s.lock.Load() }
+
+// Listen binds cfg.ListenAddr and serves until Close.
 func (s *Server) Listen() error {
-	ln, err := net.Listen("tcp", s.cfg.listenerAddr())
+	ln, err := net.Listen("tcp", s.cfg.ListenAddr)
 	if err != nil {
 		return err
 	}
+	return s.Serve(ln)
+}
+
+// Addr returns the bound address once listening (nil before).
+func (s *Server) Addr() net.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ln == nil {
+		return nil
+	}
+	return s.ln.Addr()
+}
+
+// Serve accepts connections on ln until Close.
+func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	s.ln = ln
 	s.mu.Unlock()
-	defer ln.Close()
-	return s.serve(ln)
-}
-
-// Serve runs the accept loop on an existing listener and blocks until Close.
-// It is exported so external callers (cmd/rigctrld, cross-package tests) can
-// bind a pre-resolved listener; production may also use Listen().
-func (s *Server) Serve(ln net.Listener) error { return s.serve(ln) }
-
-// serve runs the accept loop on an existing listener. Tests use it with a
-// pre-bound 127.0.0.1:0 listener; production paths go through Listen. It
-// registers the listener so Close always stops the loop, regardless of how
-// it was started.
-func (s *Server) serve(ln net.Listener) error {
-	s.mu.Lock()
-	if s.ln == nil {
-		s.ln = ln
-	}
-	s.mu.Unlock()
 	for {
-		conn, err := ln.Accept()
+		c, err := ln.Accept()
 		if err != nil {
-			if s.closed() || errors.Is(err, net.ErrClosed) {
+			s.mu.Lock()
+			closing := s.closing
+			s.mu.Unlock()
+			if closing || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			// Transient accept errors on a live listener: log and keep
-			// serving (matches daemon behavior; never crash the loop).
-			s.log.Printf("accept: %v", err)
+			s.cfg.Logger.Warn("rigctld accept", "err", err)
 			continue
 		}
-		if !s.track(conn) {
-			// Beyond MaxClients: reject with a clean close, no reply.
-			s.log.Printf("client rejected: max clients (%d) reached", s.cfg.MaxClients)
-			conn.Close()
+		s.mu.Lock()
+		if s.closing || len(s.conns) >= s.cfg.MaxClients {
+			s.mu.Unlock()
+			s.cfg.Logger.Warn("rigctld: client rejected (max clients)", "remote", c.RemoteAddr())
+			c.Close()
 			continue
 		}
-		go s.serveConn(conn)
+		s.conns[c] = struct{}{}
+		s.mu.Unlock()
+		go s.serveConn(c)
 	}
 }
 
-// Close stops the listener and closes all active client connections. It is
-// idempotent.
+// Close stops the listener and disconnects all clients.
 func (s *Server) Close() error {
 	s.mu.Lock()
-	if s.closing {
-		s.mu.Unlock()
-		return nil
-	}
 	s.closing = true
+	ln := s.ln
 	conns := make([]net.Conn, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)
 	}
-	s.conns = make(map[net.Conn]struct{})
-	var ln net.Listener
-	if s.ln != nil {
-		ln = s.ln
-		s.ln = nil
-	}
 	s.mu.Unlock()
-
 	if ln != nil {
 		ln.Close()
 	}
@@ -125,155 +107,256 @@ func (s *Server) Close() error {
 	return nil
 }
 
-func (s *Server) closed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closing
+// conn is the per-connection protocol state (handle_socket locals).
+type conn struct {
+	in            *stream
+	nc            net.Conn
+	ext           bool // ext_resp
+	sep           byte // my_resp_sep
+	vfoOpt        bool // handle_data->vfo_mode
+	authed        bool // is_passwordOK
+	lastWasRet    bool
+	clientVersion string
+	halt          bool
 }
 
-// track registers a connection and reports whether it was admitted under the
-// MaxClients cap.
-func (s *Server) track(conn net.Conn) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closing || s.active >= s.cfg.MaxClients {
-		return false
-	}
-	s.active++
-	s.conns[conn] = struct{}{}
-	return true
-}
-
-func (s *Server) untrack(conn net.Conn) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.conns[conn]; ok {
-		delete(s.conns, conn)
-		s.active--
-	}
-}
-
-// connection carries the per-connection protocol state. One goroutine owns
-// it (serveConn), so no locking is needed.
-type connection struct {
-	// chkVFO is set once \chk_vfo has been executed on this connection;
-	// \dump_state emits its key=value block only when it is true (upstream
-	// 3.3-compatibility gate, rigctl_parse.c dump_state).
-	chkVFO bool
-	// authed is set once the per-connection password check passes (only used
-	// when Config.PasswordMode is enabled; off by default — PLAN §1.5/§6).
-	authed bool
-	// lockMode, when true, suppresses mode changes on this connection
-	// (upstream \set_lock_mode semantics: locking affects set_mode only).
-	lockMode bool
-}
-
-// serveConn runs the line reader/dispatcher for one client until EOF or an
-// unrecoverable read error. One goroutine per connection (upstream parity).
-func (s *Server) serveConn(conn net.Conn) {
-	defer s.untrack(conn)
-	defer conn.Close()
-
-	r := bufio.NewReaderSize(conn, 4096)
-	w := newResponder(conn, s.cfg.LegacyResponses)
-	cs := &connection{}
-
+func (s *Server) serveConn(nc net.Conn) {
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, nc)
+		s.mu.Unlock()
+		nc.Close()
+	}()
+	s.cfg.Logger.Info("rigctld client connected", "remote", nc.RemoteAddr())
+	c := &conn{in: &stream{br: bufio.NewReaderSize(nc, 4096)}, nc: nc, sep: '\n', vfoOpt: s.cfg.VFOMode}
 	for {
-		line, err := r.ReadString('\n')
-		if len(line) > 0 {
-			s.handleLine(w, cs, trimEOL(line))
-		}
-		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				s.log.Printf("client read: %v", err)
+		var out bytes.Buffer
+		keep := s.parseOne(c, &out)
+		if out.Len() > 0 {
+			if _, err := nc.Write(out.Bytes()); err != nil {
+				return
 			}
+		}
+		if !keep {
+			s.cfg.Logger.Info("rigctld client disconnected", "remote", nc.RemoteAddr())
 			return
 		}
 	}
 }
 
-// handleLine dispatches one LF-terminated (EOL-stripped) client line.
-// cs is the per-connection state (chk_vfo gate).
-func (s *Server) handleLine(w *responder, cs *connection, line string) {
-	switch {
-	case line == "":
-		return // blank line: no command, no reply (upstream ignores it).
-	case line[0] == '#':
-		return // comment: consumed silently, no reply (PLAN.md §1.5).
-	case line == "?":
-		w.writeHelp()
-		return
-	}
-
-	p, ok := parseLine(line)
-	if !ok {
-		// Malformed framing (overlong token): reject with EINVAL. Unknown
-		// but well-formed commands are silent — see dispatch below.
-		s.log.Printf("malformed line rejected: %q", short(line))
-		w.emitFailure(1) // EINVAL
-		return
-	}
-
-	e, known := table[p.token]
-	if !known {
-		// Unknown command: silent on the wire, logged to stderr
-		// (PLAN.md §6 decision — deliberate upstream parity).
-		s.log.Printf("unknown command: %q", short(line))
-		return
-	}
-
-	// Password gate (only when enabled): all commands except the upstream
-	// exemption list require a prior successful \password on this connection.
-	if s.cfg.PasswordMode && !cs.authed && !passwordExempt(p.token) {
-		s.log.Printf("command %q rejected: not authenticated", short(line))
-		w.emitFailure(RIG_ESECURITY)
-		return
-	}
-
-	d := &dispatcher{srv: s, conn: cs, p: p}
-	w.setCommand(p.erp, e.key)
-	defer w.resetCommand() // ERP state auto-resets after each command.
-
-	r := e.h(d)
-	if r.raw != "" {
-		// Exempt handshake op (e.g. \chk_vfo, \dump_state): verbatim,
-		// exempt from ERP and password (PLAN.md §1.5). terminator=true
-		// appends the success line afterwards (\dump_caps → RPRT 0/OK).
-		w.w.Write([]byte(r.raw))
-		if r.terminator {
-			if s.cfg.LegacyResponses {
-				w.w.Write([]byte("OK\n"))
-			} else {
-				w.w.Write([]byte("RPRT 0\n"))
+// parseOne reads and executes one command (one call of rigctl_parse). It
+// returns false when the connection must end.
+func (s *Server) parseOne(c *conn, out *bytes.Buffer) bool {
+	in := c.in
+	var cmd byte
+	longForm := false
+	for {
+		b, err := in.getc()
+		if err != nil {
+			return false
+		}
+		if b == '+' {
+			c.ext = true
+			if b, err = in.getc(); err != nil {
+				return false
 			}
 		}
-		return
+		if b != '\\' && b != '_' && b != '#' && b != '(' && b != ')' && ispunct(b) {
+			c.ext = true
+			c.sep = b
+			if b, err = in.getc(); err != nil {
+				return false
+			}
+		}
+		if b == '\\' {
+			first, err := in.getc()
+			if err != nil {
+				return false
+			}
+			rest, _ := in.token(maxName - 1)
+			cmd = parseArg(string(first) + rest)
+			longForm = true
+			break
+		}
+		if b == '\n' || b == '\r' {
+			if c.lastWasRet {
+				return true
+			}
+			c.lastWasRet = true
+			continue
+		}
+		cmd = b
+		break
 	}
-	if code := errCode(r.err); code == 0 {
-		w.emitSuccess(r.records)
+	c.lastWasRet = false
+
+	if cmd == '#' && !longForm {
+		in.discardLine()
+		return true
+	}
+	if (cmd == 'q' || cmd == 'Q') && !longForm {
+		out.WriteString("RPRT 0\n")
+		return false
+	}
+	if cmd == '?' && !longForm {
+		out.WriteString(usage())
+		return true
+	}
+	e := findCmd(cmd)
+	if e == nil {
+		if longForm {
+			// Deviation: upstream would go on to interpret the unknown
+			// command's arguments as commands; discard them instead.
+			in.discardLine()
+		}
+		if cmd != ' ' {
+			s.cfg.Logger.Debug("rigctld: unknown command", "cmd", cmd)
+		}
+		return true
+	}
+
+	// Arguments, read exactly as rigctl_parse reads them.
+	vfo := rig.VFOCurr
+	if e.flags&argNoVFO == 0 && c.vfoOpt {
+		if _, err := in.getc(); err != nil {
+			return false
+		}
+		tok, err := in.token(maxArg)
+		if err != nil {
+			return false
+		}
+		vfo = rig.ParseVFO(tok)
+	}
+	var p1, p2, p3 *string
+	if e.flags&argInLine != 0 && e.flags&argIn1 != 0 && e.arg[0] != "" {
+		l, err := in.line()
+		if err != nil {
+			return false
+		}
+		if l == "\n" {
+			if l, err = in.line(); err != nil {
+				return false
+			}
+		}
+		if i := bytes.IndexByte([]byte(l), '\n'); i >= 0 {
+			l = l[:i]
+		}
+		if len(l) > 0 && l[0] == ' ' {
+			l = l[1:]
+		}
+		p1 = &l
+	} else if e.flags&argIn1 != 0 && e.arg[0] != "" {
+		if _, err := in.getc(); err != nil {
+			return false
+		}
+		t, err := in.token(maxArg)
+		if err != nil {
+			return false
+		}
+		p1 = &t
+	}
+	if p1 != nil && (len(*p1) == 0 || (*p1)[0] != '?') && e.flags&argIn2 != 0 && e.arg[1] != "" {
+		if _, err := in.getc(); err != nil {
+			return false
+		}
+		t, err := in.token(maxArg)
+		if err != nil {
+			return false
+		}
+		p2 = &t
+	}
+	if p1 != nil && (len(*p1) == 0 || (*p1)[0] != '?') && e.flags&argIn3 != 0 && e.arg[2] != "" {
+		t, err := in.token(maxArg)
+		if err != nil {
+			return false
+		}
+		p3 = &t
+	}
+	if p1 != nil {
+		v := stripQuotes(*p1)
+		p1 = &v
+	}
+
+	// ERP header: "<long name>:[ <vfo>][ <args>]<sep>" (not for \chk_vfo).
+	if c.ext && cmd != 0xf0 {
+		out.WriteString(e.name + ":")
+		if c.vfoOpt {
+			out.WriteString(" " + vfo.String())
+		}
+		if p1 != nil {
+			a1 := *p1
+			if cmd == 'b' {
+				a1 = firstLine(a1)
+			}
+			if c.vfoOpt && cmd != 0xf3 {
+				out.WriteString(":" + a1)
+			} else {
+				out.WriteString(" " + a1)
+			}
+		}
+		if p2 != nil {
+			out.WriteString(" " + *p2)
+		}
+		if p3 != nil {
+			out.WriteString(" " + *p3)
+		}
+		out.WriteByte(c.sep)
+	}
+
+	retcode := s.execute(c, e, vfo, p1, p2, p3, out)
+
+	// Response framing (the tail of rigctl_parse).
+	if retcode != rOK {
+		out.WriteString("RPRT " + itoa(retcode) + "\n")
+		c.ext = false
+		c.sep = '\n'
 	} else {
-		w.emitFailure(code)
+		switch {
+		case e.flags&argOut == 0 && !c.ext && cmd != 0xf0:
+			out.WriteString("RPRT 0\n")
+		case c.ext && cmd != 0xf0:
+			out.WriteString("RPRT 0\n")
+			c.ext = false
+			c.sep = '\n'
+		}
 	}
+	if c.sep != '\n' {
+		out.WriteByte('\n')
+	}
+	if c.halt {
+		out.Reset() // \halt exits without replying
+		return false
+	}
+	return true
 }
 
-// trimEOL strips a trailing LF and an optional preceding CR (CRLF input is
-// tolerated; output is always LF-terminated).
-func trimEOL(s string) string {
-	if len(s) > 0 && s[len(s)-1] == '\n' {
-		s = s[:len(s)-1]
-	}
-	if len(s) > 0 && s[len(s)-1] == '\r' {
-		s = s[:len(s)-1]
+func firstLine(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' || s[i] == '\n' {
+			return s[:i]
+		}
 	}
 	return s
 }
 
-// short truncates a line for log lines so a hostile client cannot flood the
-// stderr log with megabyte tokens.
-func short(s string) string {
-	const max = 96
-	if len(s) > max {
-		return s[:max] + "…"
+func itoa(v int) string {
+	neg := v < 0
+	if neg {
+		v = -v
 	}
-	return s
+	var b [20]byte
+	i := len(b)
+	for {
+		i--
+		b[i] = byte('0' + v%10)
+		v /= 10
+		if v == 0 {
+			break
+		}
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
 }

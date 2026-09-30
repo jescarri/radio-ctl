@@ -1,75 +1,82 @@
-// Command rigctl-golang is a rigctl-compatible client for the radio-ctl
-// rigctld endpoint (T6). It speaks the same line-based wire protocol as
-// upstream rigctl against a rigctld server, so existing scripts and muscle
-// memory carry over: short-form letters, long names, and ERP/hex commands.
+// Command rigctl-golang is a rigctl-compatible command-line client for a
+// rigctld endpoint (radio-ctl or upstream Hamlib rigctld). It accepts the same
+// command tokens as rigctl — single letters (upper = set, lower = get) or long
+// names — and prints plain values like rigctl does.
 package main
 
 import (
-	"bufio"
-	"net"
+	"fmt"
 	"strings"
-	"time"
+
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rigctld"
 )
 
-// Client is one connection to a rigctld endpoint. It is not goroutine-safe;
-// use it sequentially (one command at a time), matching upstream rigctl.
-type Client struct {
-	conn net.Conn
-	r    *bufio.Reader
+// defaultArgs fills trailing arguments rigctl users habitually omit; rigctld
+// would otherwise wait for them and swallow the next command as an argument.
+var defaultArgs = map[string][]string{
+	"set_mode":            {"", "0"}, // passband 0 = normal
+	"set_split_mode":      {"", "0"},
+	"set_split_freq_mode": {"", "", "0"},
+	"scan":                {"", "0"}, // channel
+	"set_ant":             {"", "0"}, // option
+	"get_ant":             {"0"},     // current antenna
 }
 
-// Dial connects to endpoint (host:port) with the given timeout.
-func Dial(endpoint string, timeout time.Duration) (*Client, error) {
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
-	conn, err := net.DialTimeout("tcp", endpoint, timeout)
-	if err != nil {
-		return nil, err
-	}
-	return &Client{conn: conn, r: bufio.NewReaderSize(conn, 4096)}, nil
-}
-
-// Send transmits one command line (LF-terminated) and reads the response lines
-// until the success/ack terminator. It returns all lines in order, including
-// the final RPRT/OK/ERR line. The client does not interpret the terminator;
-// callers decide how to render it.
-func (c *Client) Send(line string, timeout time.Duration) ([]string, error) {
-	if timeout > 0 {
-		_ = c.conn.SetDeadline(time.Now().Add(timeout))
-	}
-	if _, err := c.conn.Write([]byte(line + "\n")); err != nil {
-		return nil, err
-	}
-
+// splitCommands groups a flat argument list into rigctld command lines using
+// each command's argument count from the protocol table.
+func splitCommands(tokens []string, vfoMode bool) ([]string, error) {
 	var out []string
-	for {
-		l, rerr := c.r.ReadString('\n')
-		if len(l) > 0 {
-			out = append(out, strings.TrimRight(l, "\r\n"))
+	for i := 0; i < len(tokens); {
+		tok := tokens[i]
+		info, ok := rigctld.Lookup(tok)
+		if !ok {
+			return nil, fmt.Errorf("unknown command %q", tok)
 		}
-		if rerr != nil {
-			return out, rerr
+		need := info.InArgs
+		if vfoMode && !info.NoVFO {
+			need++
 		}
-		if isTerminator(out[len(out)-1]) {
-			return out, nil
+		def := defaultArgs[info.Name]
+		if vfoMode {
+			def = nil
 		}
+		args := []string{}
+		j := i + 1
+		for ; j < len(tokens) && len(args) < need; j++ {
+			// Optional numeric arguments are taken only when numeric, so
+			// "M USB f" means set_mode USB 0, then get_freq.
+			if k := len(args); k < len(def) && def[k] != "" && !isNumber(tokens[j]) {
+				break
+			}
+			args = append(args, tokens[j])
+		}
+		for len(args) < need && len(args) < len(def) && def[len(args)] != "" {
+			args = append(args, def[len(args)])
+		}
+		// A lone "?" lists the valid values (e.g. "M ?").
+		if len(args) < need && !(len(args) >= 1 && args[0] == "?") {
+			return nil, fmt.Errorf("%s needs %d argument(s) (%s)", info.Name, need, strings.Join(info.Args[:info.InArgs], ", "))
+		}
+		out = append(out, strings.TrimSpace(tok+" "+strings.Join(args, " ")))
+		i = j
 	}
+	return out, nil
 }
 
-// Close tears down the connection.
-func (c *Client) Close() error { return c.conn.Close() }
-
-// isTerminator reports whether a response line ends the exchange: an RPRT code
-// (modern) or OK/ERR (legacy 4.x). Multi-line commands (e.g. \dump_state,
-// \get_channel) send value lines first, then one of these terminators.
-func isTerminator(line string) bool {
-	switch {
-	case line == "OK", line == "ERR":
-		return true
+func isNumber(s string) bool {
+	if s == "" {
+		return false
 	}
-	if strings.HasPrefix(line, "RPRT ") {
-		return true
+	if s[0] == '-' || s[0] == '+' {
+		s = s[1:]
 	}
-	return false
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && c != '.' {
+			return false
+		}
+	}
+	return true
 }

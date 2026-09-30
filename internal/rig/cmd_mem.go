@@ -1,245 +1,124 @@
 package rig
 
 import (
-	"errors"
-	"fmt"
-	"sort"
-
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 )
 
-// SetMem selects a memory channel (1-99 MEM, 100-105 EDGE, 106 CALL).
-func (r *Rig) SetMem(n int) error {
-	if n < r.caps.MemChannelsMin || n > r.caps.CallChannel {
-		return fmt.Errorf("rig: memory channel %d out of range", n)
-	}
-	data, err := encodeLevel(n)
+// SetMem selects a memory channel (icom_set_mem: C_SET_MEM with the channel
+// as 1 BCD byte below 100, 2 bytes from 100). Channels: 1-99 regular,
+// 100-105 band edges, 106 call.
+func (s *Session) SetMem(v VFO, ch int) error {
+	data, err := civ.EncodeMemChannel(ch)
 	if err != nil {
-		return err
+		return errf(EINVAL, "set_mem", "channel %d out of range", ch)
 	}
-	ack, _, err := r.send(civ.C_SET_MEM, civ.SNone, data, false)
-	if !ack || err != nil {
-		return rigErr("set_mem", ack, err)
-	}
-	r.st.mu.Lock()
-	r.st.memCh = n
-	r.st.mu.Unlock()
-	r.bus.Publish(StateChanged("mem", 0))
-	return nil
+	return s.onVFO(v, func(VFO) error {
+		if err := s.set("set_mem", civ.C_SET_MEM, civ.SNone, data); err != nil {
+			return err
+		}
+		s.r.st.update(func(st *state) { st.mem = ch })
+		s.r.bus.Publish(Event{Kind: EventMemory, Name: "select", Value: ptrF(float64(ch)), Source: "cat"})
+		return nil
+	})
 }
 
-// GetMem returns the last memory channel selected.
-func (r *Rig) GetMem() (int, error) {
+// MemChannel returns the channel last selected through radio-ctl (0 when
+// unknown; the IC-910 cannot report it — Hamlib has no get_mem for it).
+func (r *Rig) MemChannel() int {
 	r.st.mu.RLock()
 	defer r.st.mu.RUnlock()
-	return r.st.memCh, nil
+	if r.st.mem < 0 {
+		return 0
+	}
+	return r.st.mem
 }
 
-// WriteMem writes the current VFO contents into the selected memory channel.
-func (r *Rig) WriteMem() error {
-	ack, _, err := r.send(civ.C_WR_MEM, civ.SNone, nil, false)
-	if !ack || err != nil {
-		return rigErr("write_mem", ack, err)
+// VFOOp performs a memory/VFO operation (icom_vfo_op). The IC-910 supports
+// CPY (A=B), XCHG (swap MAIN/SUB), FROM_VFO (write VFO to the selected
+// memory), TO_VFO (memory to VFO) and MCL (clear the selected memory).
+func (s *Session) VFOOp(v VFO, op VFOOp) error {
+	if op&IC910VFOOps == 0 || op&(op-1) != 0 {
+		return errf(EINVAL, "vfo_op", "operation %q not supported by the IC-910", op.String())
 	}
-	return nil
+	return s.onVFO(v, func(eff VFO) error {
+		var err error
+		switch op {
+		case OpCPY:
+			err = s.set("vfo_op", civ.C_SET_VFO, civ.S_VFO_BTOA, nil)
+		case OpXCHG:
+			err = s.set("vfo_op", civ.C_SET_VFO, civ.S_VFO_XCHG, nil)
+		case OpFromVFO:
+			err = s.set("vfo_op", civ.C_WR_MEM, civ.SNone, nil)
+		case OpToVFO:
+			err = s.set("vfo_op", civ.C_MEM2VFO, civ.SNone, nil)
+		case OpMCL:
+			err = s.set("vfo_op", civ.C_CLR_MEM, civ.SNone, nil)
+		}
+		if err != nil {
+			return err
+		}
+		if op == OpXCHG {
+			s.r.st.swapBands()
+		}
+		s.r.bus.Publish(Event{Kind: EventMemory, Name: op.String(), VFO: eff.String(), Source: "cat"})
+		return nil
+	})
 }
 
-// Mem2VFO transfers the selected memory channel contents to the VFO.
-func (r *Rig) Mem2VFO() error {
-	ack, _, err := r.send(civ.C_MEM2VFO, civ.SNone, nil, false)
-	if !ack || err != nil {
-		return rigErr("mem2vfo", ack, err)
-	}
-	return nil
-}
-
-// ClearMem clears the selected memory channel (D10). The UI layer is responsible
-// for the explicit-confirmation gate; this method performs the CI-V operation.
-func (r *Rig) ClearMem() error {
-	ack, _, err := r.send(civ.C_CLR_MEM, civ.SNone, nil, false)
-	if !ack || err != nil {
-		return rigErr("clear_mem", ack, err)
-	}
-	return nil
-}
-
-// ReadMem reads a memory channel's contents (freq + mode) and tracks it in the
-// authoritative cache. It selects the channel, then reads its frequency/mode —
-// the IC-910H's per-channel storage model (D4). A blank/empty channel reports
-// Blank=true.
-func (r *Rig) ReadMem(n int) (MemEntry, error) {
-	if n < r.caps.MemChannelsMin || n > r.caps.CallChannel {
-		return MemEntry{}, fmt.Errorf("rig: memory channel %d out of range", n)
-	}
-	if err := r.SetMem(n); err != nil {
-		return MemEntry{}, err
-	}
-	e := MemEntry{Channel: n}
-	vfo := r.activeVFO()
-	f, ferr := r.GetFreq(vfo)
-	if ferr != nil {
-		return MemEntry{}, rigErr("read_mem", false, ferr)
-	}
-	e.Freq = f
-	if m, _, err := r.GetMode(vfo); err == nil {
-		e.Mode = m
-	}
-	if e.Freq == 0 {
-		e.Blank = true // no frequency stored: empty channel.
-	}
-	r.st.mu.Lock()
-	r.st.memTable[n] = e
-	r.st.mu.Unlock()
-	return e, nil
-}
-
-// WriteMemEntry writes a frequency + mode into memory channel n (D4). It sets the
-// VFO to the entry's contents, selects the channel, and commits.
-func (r *Rig) WriteMemEntry(n int, e MemEntry) error {
-	if n < r.caps.MemChannelsMin || n > r.caps.CallChannel {
-		return fmt.Errorf("rig: memory channel %d out of range", n)
-	}
-	if e.Blank {
-		return r.ClearMemChannel(n, true)
-	}
-	vfo := r.activeVFO()
-	if err := r.SetMode(vfo, e.Mode, 2); err != nil {
-		return err
-	}
-	if err := r.SetFreq(vfo, e.Freq); err != nil {
-		return err
-	}
-	if err := r.SetMem(n); err != nil {
-		return err
-	}
-	if err := r.WriteMem(); err != nil {
-		return err
-	}
-	e.Channel = n
-	r.st.mu.Lock()
-	r.st.memTable[n] = e
-	r.st.mu.Unlock()
-	r.bus.Publish(StateChanged("mem", 0))
-	return nil
-}
-
-// MemoryTable returns the tracked memory channels in channel order (D4). This is
-// the read model for JSON export and structured reads.
-func (r *Rig) MemoryTable() []MemEntry {
-	r.st.mu.RLock()
-	defer r.st.mu.RUnlock()
-	out := make([]MemEntry, 0, len(r.st.memTable))
-	for _, e := range r.st.memTable {
-		out = append(out, e)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Channel < out[j].Channel })
-	return out
-}
-
-// ClearMemChannel clears memory channel n (D10). It requires an explicit confirm
-// flag so a UI can gate the destructive action; when confirmed it issues the
-// CI-V clear and marks the channel blank in the cache.
-func (r *Rig) ClearMemChannel(n int, confirm bool) error {
-	if !confirm {
-		return errors.New("rig: clear_mem requires explicit confirmation")
-	}
-	if n < r.caps.MemChannelsMin || n > r.caps.CallChannel {
-		return fmt.Errorf("rig: memory channel %d out of range", n)
-	}
-	if err := r.SetMem(n); err != nil {
-		return err
-	}
-	if err := r.ClearMem(); err != nil {
-		return err
-	}
-	r.st.mu.Lock()
-	r.st.memTable[n] = MemEntry{Channel: n, Blank: true}
-	r.st.mu.Unlock()
-	r.bus.Publish(StateChanged("mem", 0))
-	return nil
-}
-
-// Scan starts/stops/controls scanning.
-func (r *Rig) Scan(op ScanOp) error {
-	if !op.valid() {
-		return fmt.Errorf("rig: invalid scan op %d", int(op))
-	}
-	ack, _, err := r.send(civ.C_CTL_SCAN, int(op), nil, false)
-	if !ack || err != nil {
-		return rigErr("scan", ack, err)
-	}
-	return nil
-}
-
-// VFOOp performs a VFO operation (select A/B/MAIN/SUB or exchange).
-func (r *Rig) VFOOp(op VFOOp) error {
-	sub, ok := op.vfoOpSub()
-	if !ok {
-		return ErrNotImplemented
-	}
-	ack, _, err := r.send(civ.C_SET_VFO, int(sub), nil, false)
-	if !ack || err != nil {
-		return rigErr("vfo_op", ack, err)
-	}
+// Scan starts or stops scanning (icom_scan). The IC-910 supports memory scan
+// only: MEM enters memory mode and starts the scan, STOP stops it.
+func (s *Session) Scan(v VFO, op ScanOp, ch int) error {
 	switch op {
-	case VFOSelectA:
-		r.setActiveVFO(VFOA)
-	case VFOSelectB:
-		r.setActiveVFO(VFOMB)
-	case VFOSelectMain:
-		r.setActiveVFO(VFOMain)
-	case VFOSelectSub:
-		r.setActiveVFO(VFOSub)
+	case ScanStop:
+		return s.set("scan", civ.C_CTL_SCAN, civ.S_SCAN_STOP, nil)
+	case ScanMem:
+		return s.onVFO(v, func(VFO) error {
+			if err := s.SetVFO(VFOMem); err != nil {
+				return err
+			}
+			return s.set("scan", civ.C_CTL_SCAN, civ.S_SCAN_START_MEM, nil)
+		})
 	}
-	return nil
+	return errf(EINVAL, "scan", "scan %q not supported by the IC-910", op.String())
 }
 
-func (r *Rig) setActiveVFO(v VFO) {
-	r.st.mu.Lock()
-	r.st.activeVFO = v
-	r.st.mu.Unlock()
-	r.bus.Publish(StateChanged("vfo", v))
+// WriteMemory stores the current VFO contents into channel ch: select the
+// channel, then FROM_VFO (C_WR_MEM). The operator's VFO stays selected.
+func (s *Session) WriteMemory(v VFO, ch int) error {
+	if ch < MemFirst || ch > CallChan {
+		return errf(EINVAL, "write_memory", "channel %d out of range 1-106", ch)
+	}
+	return s.onVFO(v, func(VFO) error {
+		if err := s.SetMem(VFOCurr, ch); err != nil {
+			return err
+		}
+		return s.VFOOp(VFOCurr, OpFromVFO)
+	})
 }
 
-// SetPower sets the power state (off/on/standby).
-func (r *Rig) SetPower(p PowerState) error {
-	if !p.valid() {
-		return fmt.Errorf("rig: invalid power state %d", int(p))
+// ClearMemory erases channel ch (select + MCL). The caller is responsible for
+// confirmation; the radio refuses to clear the channel it is operating on.
+func (s *Session) ClearMemory(v VFO, ch int) error {
+	if ch < MemFirst || ch > MemLast {
+		return errf(EINVAL, "clear_memory", "only channels 1-99 can be cleared")
 	}
-	ack, _, err := r.send(civ.C_SET_PWR, int(p), nil, false)
-	if !ack || err != nil {
-		return rigErr("set_power", ack, err)
-	}
-	r.st.mu.Lock()
-	r.st.power = p
-	r.st.mu.Unlock()
-	r.bus.Publish(StateChanged("power", 0))
-	return nil
+	return s.onVFO(v, func(VFO) error {
+		if err := s.SetMem(VFOCurr, ch); err != nil {
+			return err
+		}
+		return s.VFOOp(VFOCurr, OpMCL)
+	})
 }
 
-// GetPower returns the last power state set.
-func (r *Rig) GetPower() (PowerState, error) {
-	r.st.mu.RLock()
-	defer r.st.mu.RUnlock()
-	return r.st.power, nil
-}
-
-// SendMorse transmits a Morse string via C_SEND_CW (fire-and-forget).
-func (r *Rig) SendMorse(s string) error {
-	if s == "" {
-		return errors.New("rig: empty morse string")
+// RecallMemory copies channel ch into the VFO (select + TO_VFO).
+func (s *Session) RecallMemory(v VFO, ch int) error {
+	if ch < MemFirst || ch > CallChan {
+		return errf(EINVAL, "recall_memory", "channel %d out of range 1-106", ch)
 	}
-	data := []byte(s)
-	ack, _, err := r.send(civ.C_SEND_CW, civ.SNone, data, false)
-	if !ack || err != nil {
-		return rigErr("send_morse", ack, err)
-	}
-	return nil
+	return s.onVFO(v, func(VFO) error {
+		if err := s.SetMem(VFOCurr, ch); err != nil {
+			return err
+		}
+		return s.VFOOp(VFOCurr, OpToVFO)
+	})
 }
-
-// SendDTMF is not supported over IC-910 CAT (no DTMF command in its table).
-func (r *Rig) SendDTMF(d string) error { return ErrNotImplemented }
-
-// Reset has no CI-V equivalent on the IC-910; callers should use SetPower or a
-// manual reset. Returns ErrNotImplemented so surfaces map it to ENIMPL (-4).
-func (r *Rig) Reset() error { return ErrNotImplemented }

@@ -33,8 +33,8 @@ func (m Mode) String() string {
 // Passband width bytes. The IC-910 is a 2-width rig: normal = omit passband,
 // narrow = PD_NARROW_2.
 const (
-	PassbandOmit   = -1 // Normal width: do not send a passband byte.
-	PD_NARROW_2    = 0x02
+	PassbandOmit = -1 // Normal width: do not send a passband byte.
+	PD_NARROW_2  = 0x02
 )
 
 // Firmware quirk (D5): some IC-910 units swap the FM(0x05)/RTTY(0x04) codes.

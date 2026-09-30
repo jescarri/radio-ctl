@@ -1,52 +1,40 @@
 package rigctld
 
 import (
-	"errors"
-	"strings"
+	"bytes"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
 )
 
-// Hamlib error codes used on the wire (PLAN.md §1.5 table; full set 1–22).
-const (
-	RIG_EINVAL    = 1  // Invalid argument / range
-	RIG_ENIMPL    = 4  // Not implemented
-	RIG_EPROTO    = 8  // Protocol error (NAK, short readback)
-	RIG_ERJCTED   = 9  // Rejected by policy (PTT gate)
-	RIG_ESECURITY = 19 // Password failure
-	RIG_EACCESS   = 22 // Access denied (lock mode)
-)
-
-// errCode maps a Go error returned by rig.Command to its Hamlib wire code.
-// nil → 0 (RIG_OK). The mapping follows docs/COMMANDS.md:
+// execute applies the gates upstream checks between argument parsing and the
+// command routine, then runs the routine with the rig operation lock held
+// (rigctld's sync_cb mutex).
 //
-//	*rig.ErrPTTBlocked            → 9  ERJCTED  (policy rejection, highest priority)
-//	rig.ErrNotImplemented         → 4  ENIMPL   (no CI-V equivalent on IC-910)
-//	NAK / short readback          → 8  EPROTO   (rig answered the wrong way)
-//	range / invalid argument      → 1  EINVAL   (including parse-level rejections)
-//
-// Precedence: PTT-blocked is checked first so a blocked SetPTT never degrades
-// to a transport code, then ENIMPL, then NAK/readback, defaulting to EINVAL.
-func errCode(err error) int {
-	if err == nil {
-		return 0
+// Password gate (rigctld -A): until \password succeeds, every command with a
+// first argument name is refused with ESECURITY, except the handshake set
+// whose arg1 is "ChkVFO", "VFO" or "Password" (so `rigctl -m 2` can open);
+// argument-less commands and streaming commands follow upstream's rule too.
+func (s *Server) execute(c *conn, e *cmdEntry, vfo rig.VFO, p1, p2, p3 *string, out *bytes.Buffer) int {
+	stream := e.cmd >= 0xb0 && e.cmd <= 0xba
+	pre := e.arg[0] == "ChkVFO" || e.arg[0] == "VFO" || e.arg[0] == "Password"
+	if s.cfg.Password != "" && !c.authed && (e.arg[0] != "" || stream) && !pre {
+		return rESECURITY
 	}
-	var ptt *rig.ErrPTTBlocked
-	if errors.As(err, &ptt) {
-		return RIG_ERJCTED
+	cl := &call{srv: s, conn: c, e: e, vfo: vfo, out: out}
+	if p1 != nil {
+		cl.a1 = *p1
 	}
-	if _, ok := err.(errSecurity); ok {
-		return RIG_ESECURITY
+	if p2 != nil {
+		cl.a2 = *p2
 	}
-	if _, ok := err.(errAccess); ok {
-		return RIG_EACCESS
+	if p3 != nil {
+		cl.a3 = *p3
 	}
-	if errors.Is(err, rig.ErrNotImplemented) {
-		return RIG_ENIMPL
-	}
-	msg := err.Error()
-	if strings.Contains(msg, "NAK") || strings.Contains(msg, "readback") {
-		return RIG_EPROTO
-	}
-	return RIG_EINVAL
+	ret := rOK
+	_ = s.rig.DoHamlib(func(sess *rig.Session) error {
+		cl.s = sess
+		ret = e.fn(cl)
+		return nil
+	})
+	return ret
 }

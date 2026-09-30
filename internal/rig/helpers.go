@@ -4,141 +4,108 @@ import (
 	"errors"
 	"fmt"
 
-	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/transport"
 )
 
-// ErrNotImplemented is returned by a Command method the IC-910 (or this build)
-// does not support. Callers map it to Hamlib ENIMPL (-4).
-var ErrNotImplemented = errors.New("rig: operation not implemented for IC-910")
+// Code is a Hamlib error code (include/hamlib/rig.h enum rig_errcode_e). The
+// rigctld surface prints it as `RPRT -<code>`; the HTTP API reports its name.
+type Code int
 
-// rigErr wraps a failed Transceive into a descriptive error. A NAK (ack=false)
-// or transport error both surface here.
-func rigErr(op string, ack bool, err error) error {
-	if err != nil {
-		return fmt.Errorf("rig: %s: %w", op, err)
-	}
-	return fmt.Errorf("rig: %s: NAK from radio", op)
+// Hamlib error codes.
+const (
+	OK          Code = 0
+	EINVAL      Code = 1  // invalid parameter
+	ECONF       Code = 2  // invalid configuration
+	ENOMEM      Code = 3  // out of memory
+	ENIMPL      Code = 4  // function not implemented
+	ETIMEOUT    Code = 5  // communication timed out
+	EIO         Code = 6  // IO error
+	EINTERNAL   Code = 7  // internal error
+	EPROTO      Code = 8  // protocol error
+	ERJCTED     Code = 9  // command rejected by the rig
+	ETRUNC      Code = 10 // argument truncated
+	ENAVAIL     Code = 11 // function not available
+	ENTARGET    Code = 12 // VFO not targetable
+	BUSERROR    Code = 13 // error talking on the bus
+	BUSBUSY     Code = 14 // collision on the bus
+	EARG        Code = 15 // NULL argument
+	EVFO        Code = 16 // invalid VFO
+	EDOM        Code = 17 // argument out of domain
+	EDEPRECATED Code = 18 // function deprecated
+	ESECURITY   Code = 19 // security error (password)
+	EPOWER      Code = 20 // rig not powered on
+	ELIMIT      Code = 21 // limit exceeded
+	EACCESS     Code = 22 // access denied
+)
+
+var codeNames = map[Code]string{
+	OK: "OK", EINVAL: "EINVAL", ECONF: "ECONF", ENOMEM: "ENOMEM", ENIMPL: "ENIMPL",
+	ETIMEOUT: "ETIMEOUT", EIO: "EIO", EINTERNAL: "EINTERNAL", EPROTO: "EPROTO",
+	ERJCTED: "ERJCTED", ETRUNC: "ETRUNC", ENAVAIL: "ENAVAIL", ENTARGET: "ENTARGET",
+	BUSERROR: "BUSERROR", BUSBUSY: "BUSBUSY", EARG: "EARG", EVFO: "EVFO", EDOM: "EDOM",
+	EDEPRECATED: "EDEPRECATED", ESECURITY: "ESECURITY", EPOWER: "EPOWER",
+	ELIMIT: "ELIMIT", EACCESS: "EACCESS",
 }
 
-// encodeLevel encodes a level/tone value as the single data byte the IC-910
-// expects for C_CTL_LVL / C_SET_TONE / C_CTL_FUNC.
-func encodeLevel(v int) ([]byte, error) {
-	if v < 0 || v > 255 {
-		return nil, fmt.Errorf("rig: value %d out of 0-255 range", v)
+func (c Code) String() string {
+	if n, ok := codeNames[c]; ok {
+		return n
 	}
-	return []byte{byte(v)}, nil
+	return fmt.Sprintf("E%d", int(c))
 }
 
-// encodeSignedHz encodes a signed Hz offset (RIT/XIT/duplex) as 5 BCD bytes of
-// the magnitude, matching Hamlib's to_bcd(abs(value), 10). Sign is carried by
-// the surrounding command context; the IC-910 reports magnitude.
-func encodeSignedHz(hz int) ([]byte, error) {
-	if hz < 0 {
-		hz = -hz
-	}
-	return civ.ToBCD(uint64(hz), civ.FreqDigitsIC910)
+// Error is a rig operation failure carrying its Hamlib code.
+type Error struct {
+	Code Code
+	Op   string
+	Msg  string
+	Err  error
 }
 
-// name returns a stable short identifier for bus events.
-func (f Func) name() string {
-	switch f {
-	case FuncPAMP:
-		return "pamp"
-	case FuncAGC:
-		return "agc"
-	case FuncNB:
-		return "nb"
-	case FuncAPF:
-		return "apf"
-	case FuncNR:
-		return "nr"
-	case FuncANF:
-		return "anf"
-	case FuncTONE:
-		return "tone"
-	case FuncTSQL:
-		return "tsql"
-	case FuncCOMP:
-		return "comp"
-	case FuncVOX:
-		return "vox"
-	case FuncBKIN:
-		return "bkin"
-	case FuncAFC:
-		return "afc"
-	case FuncDIAL_LK:
-		return "dial_lk"
-	case FuncSATM:
-		return "satm"
-	default:
-		return fmt.Sprintf("func%d", int(f))
+func (e *Error) Error() string {
+	s := "rig: " + e.Op + ": " + e.Code.String()
+	if e.Msg != "" {
+		s += ": " + e.Msg
 	}
+	if e.Err != nil {
+		s += ": " + e.Err.Error()
+	}
+	return s
 }
 
-// name returns a stable short identifier for bus events.
-func (l Level) name() string {
-	switch l {
-	case LvlAF:
-		return "af"
-	case LvlRF:
-		return "rf"
-	case LvlSQL:
-		return "sql"
-	case LvlIF:
-		return "if"
-	case LvlAPF:
-		return "apf"
-	case LvlNR:
-		return "nr"
-	case LvlCWPitch:
-		return "cwpitch"
-	case LvlRFPwr:
-		return "rfpwr"
-	case LvlMicGain:
-		return "micgain"
-	case LvlKeySpd:
-		return "keyspd"
-	case LvlNotchF:
-		return "notchf"
-	case LvlComp:
-		return "comp"
-	case LvlVOXGain:
-		return "voxgain"
-	case LvlAntiVox:
-		return "antivox"
-	case LvlContrast:
-		return "contrast"
-	case LvlBright:
-		return "bright"
-	default:
-		return fmt.Sprintf("level%d", int(l))
-	}
+func (e *Error) Unwrap() error { return e.Err }
+
+func errf(code Code, op, format string, a ...any) error {
+	return &Error{Code: code, Op: op, Msg: fmt.Sprintf(format, a...)}
 }
 
-// name returns a stable short identifier for bus events.
-func (m Meter) name() string {
-	switch m {
-	case MeterSQL:
-		return "sql"
-	case MeterSML:
-		return "sml"
-	case MeterRFML:
-		return "rfml"
-	case MeterSWR:
-		return "swr"
-	case MeterALC:
-		return "alc"
-	case MeterCOMP:
-		return "comp"
-	default:
-		return fmt.Sprintf("meter%d", int(m))
+// ErrNotAvailable is the answer for features the IC-910 does not have
+// (Hamlib -RIG_ENAVAIL, which rig.c returns when the backend lacks a call).
+func ErrNotAvailable(op string) error { return &Error{Code: ENAVAIL, Op: op} }
+
+// CodeOf maps any error from this package or the transport to its Hamlib
+// code. nil maps to OK.
+func CodeOf(err error) Code {
+	if err == nil {
+		return OK
 	}
+	var re *Error
+	if errors.As(err, &re) {
+		return re.Code
+	}
+	var be *transport.BlockedError
+	switch {
+	case errors.As(err, &be):
+		return ERJCTED
+	case errors.Is(err, transport.ErrTimeout):
+		return ETIMEOUT
+	case errors.Is(err, transport.ErrCollision):
+		return BUSBUSY
+	}
+	return EIO
 }
 
-// abs returns the absolute value of an int.
-func abs(v int) int {
-	if v < 0 {
-		return -v
-	}
-	return v
+// wireErr wraps a transport failure for op.
+func wireErr(op string, err error) error {
+	return &Error{Code: CodeOf(err), Op: op, Err: err}
 }

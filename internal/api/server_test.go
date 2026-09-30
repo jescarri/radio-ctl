@@ -1,8 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,311 +11,331 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/transport"
 )
 
-// newTestServer builds an API Server over a FakeRig-backed Rig.
-func newTestServer(t *testing.T, policy rig.PTTPolicy) (*httptest.Server, *rig.Rig) {
-	t.Helper()
-	fr := transport.NewFakeRig()
-	r, err := rig.New(rig.Config{Transport: fr, PTTPolicy: policy})
-	if err != nil {
-		t.Fatalf("rig.New: %v", err)
-	}
-	t.Cleanup(func() { _ = r.Close() })
-
-	srv := New(r, r.Bus(), nil)
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
-	return ts, r
+type env struct {
+	ts   *httptest.Server
+	rig  *rig.Rig
+	fake *transport.FakeRig
 }
 
-func do(t *testing.T, method, url string, body any) (int, map[string]any) {
+func newEnv(t *testing.T) *env {
 	t.Helper()
-	var rd *bytes.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
-	} else {
-		rd = bytes.NewReader(nil)
-	}
-	req, err := http.NewRequest(method, url, rd)
+	f := transport.NewFakeRig()
+	link := transport.NewFakeLink(f, transport.LinkConfig{Guard: transport.NoTransmitGuard, Timeout: 300 * time.Millisecond})
+	r, err := rig.New(rig.Config{Transport: link})
 	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
+		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if err := r.Open(false); err != nil {
+		t.Fatal(err)
+	}
+	s := New(r, nil, Options{Version: "test", Device: "fake-rig"}, nil)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); r.Close() })
+	return &env{ts: ts, rig: r, fake: f}
+}
+
+func (e *env) call(t *testing.T, method, path, body string) (int, map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest(method, e.ts.URL+path, strings.NewReader(body))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, url, err)
+		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
 	var out map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if len(b) > 0 && b[0] == '{' {
+		if err := json.Unmarshal(b, &out); err != nil {
+			t.Fatalf("%s %s: bad JSON %s", method, path, b)
+		}
+	}
 	return resp.StatusCode, out
 }
 
-func TestAPIHealthzAndState(t *testing.T) {
-	ts, _ := newTestServer(t, rig.PTTAllow)
-
-	code, body := do(t, http.MethodGet, ts.URL+"/healthz", nil)
-	if code != http.StatusOK || body["status"] != "ok" {
-		t.Fatalf("healthz = %d %v", code, body)
+func (e *env) ok(t *testing.T, method, path, body string) map[string]any {
+	t.Helper()
+	code, out := e.call(t, method, path, body)
+	if code != 200 {
+		t.Fatalf("%s %s %s -> %d %v", method, path, body, code, out)
 	}
+	return out
+}
 
-	code, st := do(t, http.MethodGet, ts.URL+"/api/v1/state", nil)
-	if code != http.StatusOK {
-		t.Fatalf("state = %d %v", code, st)
+func TestInfoCapsState(t *testing.T) {
+	e := newEnv(t)
+	if info := e.ok(t, "GET", "/api/v1/info", ""); info["model"] != "IC-910" || info["transmit_enabled"] != false {
+		t.Fatalf("info %v", info)
 	}
-	for _, key := range []string{"vfo", "freq_hz", "mode", "passband", "split", "ptt", "dcd", "mem", "meters", "bandscope"} {
-		if _, ok := st[key]; !ok {
-			t.Fatalf("state missing key %q: %v", key, st)
+	caps := e.ok(t, "GET", "/api/v1/caps", "")
+	if len(caps["ctcss_tones"].([]any)) != 50 {
+		t.Fatalf("caps %v", caps)
+	}
+	st := e.ok(t, "GET", "/api/v1/state?refresh=true", "")
+	if st["rptr_offset_hz"].(float64) != 600000 || st["ctcss_hz"].(float64) != 88.5 {
+		t.Fatalf("state %v", st)
+	}
+}
+
+func TestFreqModeTargetBands(t *testing.T) {
+	e := newEnv(t)
+	// API Main/Sub always mean the two receivers (no Hamlib A/B remap).
+	e.ok(t, "PUT", "/api/v1/freq", `{"vfo":"Sub","hz":435200000}`)
+	e.ok(t, "PUT", "/api/v1/freq", `{"vfo":"Main","hz":145200000}`)
+	if out := e.ok(t, "GET", "/api/v1/freq?vfo=Sub", ""); out["hz"].(float64) != 435200000 {
+		t.Fatalf("sub %v", out)
+	}
+	out := e.ok(t, "PUT", "/api/v1/mode", `{"vfo":"Main","mode":"cw","width_hz":600}`)
+	if out["mode"] != "CW" || out["width_hz"].(float64) != 600 {
+		t.Fatalf("mode %v", out)
+	}
+	e.fake.Snapshot(func(f *transport.FakeRig) {
+		if f.Bands[1].VFO[f.Bands[1].Cur].Freq != 435_200_000 || f.Bands[0].VFO[f.Bands[0].Cur].Mode != byte(civ.ModeCW) {
+			t.Fatal("radio state mismatch")
 		}
-	}
-}
-
-func TestAPISetGetFreq(t *testing.T) {
-	ts, _ := newTestServer(t, rig.PTTAllow)
-
-	code, body := do(t, http.MethodPost, ts.URL+"/api/v1/freq", map[string]any{"hz": 146000000})
-	if code != http.StatusOK || body["hz"] != float64(146000000) {
-		t.Fatalf("set_freq = %d %v", code, body)
-	}
-	code, body = do(t, http.MethodGet, ts.URL+"/api/v1/freq?bank=MAIN", nil)
-	if code != http.StatusOK || body["hz"] != float64(146000000) {
-		t.Fatalf("get_freq = %d %v", code, body)
-	}
-}
-
-func TestAPIMode(t *testing.T) {
-	ts, _ := newTestServer(t, rig.PTTAllow)
-
-	code, body := do(t, http.MethodPost, ts.URL+"/api/v1/mode", map[string]any{"mode": "USB"})
-	if code != http.StatusOK || body["mode"] != "USB" {
-		t.Fatalf("set_mode = %d %v", code, body)
-	}
-	code, body = do(t, http.MethodGet, ts.URL+"/api/v1/mode", nil)
-	if code != http.StatusOK || body["mode"] != "USB" {
-		t.Fatalf("get_mode = %d %v", code, body)
-	}
-	// Unknown mode -> 400.
-	code, _ = do(t, http.MethodPost, ts.URL+"/api/v1/mode", map[string]any{"mode": "NOPE"})
-	if code != http.StatusBadRequest {
-		t.Fatalf("set_mode NOPE = %d, want 400", code)
-	}
-}
-
-func TestAPIPTTBlocked(t *testing.T) {
-	ts, _ := newTestServer(t, rig.PTTBlock)
-
-	code, body := do(t, http.MethodPost, ts.URL+"/api/v1/ptt", map[string]any{"on": true})
-	if code != http.StatusBadGateway {
-		t.Fatalf("blocked PTT = %d, want 502: %v", code, body)
-	}
-	if !strings.Contains(body["error"].(string), "PTT") {
-		t.Fatalf("blocked PTT error should mention PTT: %v", body)
-	}
-}
-
-func TestAPIMetersAndBandscope(t *testing.T) {
-	ts, _ := newTestServer(t, rig.PTTAllow)
-
-	code, body := do(t, http.MethodGet, ts.URL+"/api/v1/meters", nil)
-	if code != http.StatusOK {
-		t.Fatalf("meters = %d %v", code, body)
-	}
-	for _, key := range []string{"s_meter_sql", "swr", "alc", "comp"} {
-		if _, ok := body[key]; !ok {
-			t.Fatalf("meters missing %q: %v", key, body)
-		}
-	}
-
-	code, body = do(t, http.MethodPost, ts.URL+"/api/v1/bandscope", map[string]any{"on": true, "sweep_sec": 5})
-	if code != http.StatusOK || body["on"] != true {
-		t.Fatalf("set_bandscope = %d %v", code, body)
-	}
-	if body["sweep_sec"] != float64(5) {
-		t.Fatalf("set_bandscope sweep_sec = %v, want 5", body["sweep_sec"])
-	}
-	code, body = do(t, http.MethodGet, ts.URL+"/api/v1/bandscope", nil)
-	if code != http.StatusOK || body["on"] != true {
-		t.Fatalf("get_bandscope = %d %v", code, body)
-	}
-	if _, ok := body["note"]; !ok {
-		t.Fatalf("bandscope should include the no-waterfall note: %v", body)
-	}
-}
-
-func TestAPISatellitePair(t *testing.T) {
-	ts, _ := newTestServer(t, rig.PTTAllow)
-
-	// Configure an uplink/downlink pair.
-	code, body := do(t, http.MethodPost, ts.URL+"/api/v1/satellite", map[string]any{
-		"downlink_hz": 145120000, "down_mode": "USB",
-		"uplink_hz":   435175000, "up_mode":   "FM",
 	})
-	if code != http.StatusOK {
-		t.Fatalf("set_satellite = %d %v", code, body)
+	if code, out := e.call(t, "PUT", "/api/v1/freq", `{"hz":28000000}`); code != 400 || out["code"] != "EINVAL" {
+		t.Fatalf("out of band: %d %v", code, out)
 	}
-
-	// Read it back.
-	code, st := do(t, http.MethodGet, ts.URL+"/api/v1/satellite", nil)
-	if code != http.StatusOK {
-		t.Fatalf("get_satellite = %d %v", code, st)
-	}
-	if st["sat_mode"] != true {
-		t.Fatalf("sat_mode = %v, want true", st["sat_mode"])
-	}
-	if st["downlink_hz"] != float64(145120000) || st["uplink_hz"] != float64(435175000) {
-		t.Fatalf("satellite pair = %v", st)
-	}
-
-	// Incomplete pair (missing uplink) -> 502 (rig rejects).
-	if code, _ := do(t, http.MethodPost, ts.URL+"/api/v1/satellite", map[string]any{"downlink_hz": 145000000}); code != http.StatusBadGateway {
-		t.Fatalf("incomplete pair = %d, want 502", code)
+	if code, _ := e.call(t, "PUT", "/api/v1/freq", `{"hz":145000000,"bogus":1}`); code != 400 {
+		t.Fatalf("unknown field accepted: %d", code)
 	}
 }
 
-// TestWSHelloAndEvent verifies the WebSocket hub sends an initial state hello and
-// then streams a state-change event when freq is set over REST.
-func TestWSHelloAndEvent(t *testing.T) {
-	ts, r := newTestServer(t, rig.PTTAllow)
-
-	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
-	dialer := websocket.Dialer{HandshakeTimeout: 3 * time.Second}
-	conn, _, err := dialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("ws dial: %v", err)
+func TestLevelsFuncsMeters(t *testing.T) {
+	e := newEnv(t)
+	if out := e.ok(t, "PUT", "/api/v1/levels/af", `{"value":0.5}`); out["value"].(float64) != 0.498039 {
+		t.Fatalf("af %v", out)
 	}
-	defer conn.Close()
-
-	// Initial hello: type "state".
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, raw, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("ws read hello: %v", err)
+	if code, _ := e.call(t, "PUT", "/api/v1/levels/AF", `{"value":2}`); code != 400 {
+		t.Fatal("out-of-range float level accepted")
 	}
-	var hello wsMessage
-	if jerr := json.Unmarshal(raw, &hello); jerr != nil {
-		t.Fatalf("ws hello unmarshal: %v", jerr)
+	if code, out := e.call(t, "PUT", "/api/v1/levels/STRENGTH", `{"value":1}`); code != 501 || out["code"] != "ENAVAIL" {
+		t.Fatalf("read-only level: %d %v", code, out)
 	}
-	if hello.Type != "state" {
-		t.Fatalf("ws hello type = %q, want state", hello.Type)
+	lv := e.ok(t, "GET", "/api/v1/levels", "")
+	if lv["KEYSPD"].(float64) != 17 || lv["CWPITCH"].(float64) != 796 {
+		t.Fatalf("levels %v", lv)
 	}
-
-	// Trigger a state-change event over REST.
-	if err := r.SetFreq(rig.VFOMain, 435000000); err != nil {
-		t.Fatalf("SetFreq: %v", err)
+	e.ok(t, "PUT", "/api/v1/funcs/nb", `{"on":true}`)
+	if out := e.ok(t, "GET", "/api/v1/funcs/NB", ""); out["on"] != true {
+		t.Fatalf("nb %v", out)
 	}
-
-	// The hub should broadcast an "event" frame shortly after.
-	var got wsMessage
-	for i := 0; i < 20; i++ {
-		_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		_, raw, rerr := conn.ReadMessage()
-		if rerr != nil {
-			continue // no frame yet this window
-		}
-		if jerr := json.Unmarshal(raw, &got); jerr == nil && got.Type == "event" {
-			return
-		}
-	}
-	t.Fatalf("did not receive a ws event frame after SetFreq")
-}
-
-// TestMeterPollingStreamsWS verifies the D7/D9 background poller streams meter
-// events to a connected WebSocket client.
-func TestMeterPollingStreamsWS(t *testing.T) {
-	fr := transport.NewFakeRig()
-	r, err := rig.New(rig.Config{Transport: fr})
-	if err != nil {
-		t.Fatalf("rig.New: %v", err)
-	}
-	defer r.Close()
-
-	srv := New(r, r.Bus(), nil)
-	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	// Fast poll interval for the test.
-	srv.StartMeterPolling(30 * time.Millisecond)
-
-	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
-	conn, _, err := (&websocket.Dialer{HandshakeTimeout: 3 * time.Second}).Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("ws dial: %v", err)
-	}
-	defer conn.Close()
-
-	// Skip the initial state hello, then look for a meter event frame.
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	gotEvent := false
-	for i := 0; i < 40 && !gotEvent; i++ {
-		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-		_, raw, rerr := conn.ReadMessage()
-		if rerr != nil {
-			continue
-		}
-		var msg wsMessage
-		if json.Unmarshal(raw, &msg) == nil && msg.Type == "event" {
-			gotEvent = true
-		}
-	}
-	if !gotEvent {
-		t.Fatal("no meter event streamed to WS within timeout")
+	m := e.ok(t, "GET", "/api/v1/meters", "")
+	if m["strength_db"].(float64) != -52 || m["s_units"] != "S0" || m["squelch_open"] != false {
+		t.Fatalf("meters %v", m)
 	}
 }
 
-// TestAPIMemoryManager pins the D4/D10 memory endpoints: list, import, and
-// confirmed clear (unconfirmed clear is rejected).
-func TestAPIMemoryManager(t *testing.T) {
-	ts, _ := newTestServer(t, rig.PTTAllow)
-
-	// Import two channels.
-	importBody := `[{"channel":3,"freq_hz":145230000,"mode":"USB"},{"channel":7,"freq_hz":435175000,"mode":"FM"}]`
-	code, body := doRaw(t, http.MethodPost, ts.URL+"/api/v1/memory", importBody)
-	if code != http.StatusOK {
-		t.Fatalf("import = %d %v", code, body)
+func TestRepeaterAndTones(t *testing.T) {
+	e := newEnv(t)
+	e.ok(t, "PUT", "/api/v1/repeater", `{"shift":"+","offset_hz":5000000,"tone_hz":100.0,"tone_mode":"tsql","tsql_hz":100.0}`)
+	out := e.ok(t, "GET", "/api/v1/repeater", "")
+	if out["shift"] != "+" || out["offset_hz"].(float64) != 5000000 || out["tone_mode"] != "tsql" || out["tone_hz"].(float64) != 100 {
+		t.Fatalf("repeater %v", out)
 	}
-
-	// List them back.
-	code, body = do(t, http.MethodGet, ts.URL+"/api/v1/memory", nil)
-	if code != http.StatusOK {
-		t.Fatalf("list = %d %v", code, body)
-	}
-	chans, ok := body["channels"].([]any)
-	if !ok || len(chans) == 0 {
-		t.Fatalf("memory list should have channels: %v", body)
-	}
-
-	// Unconfirmed clear is rejected.
-	code, body = do(t, http.MethodDelete, ts.URL+"/api/v1/memory?channel=3", nil)
-	if code != http.StatusBadRequest {
-		t.Fatalf("unconfirmed clear = %d, want 400: %v", code, body)
-	}
-
-	// Confirmed clear succeeds.
-	code, body = do(t, http.MethodDelete, ts.URL+"/api/v1/memory?channel=3&confirm=true", nil)
-	if code != http.StatusOK {
-		t.Fatalf("confirmed clear = %d %v", code, body)
+	if code, _ := e.call(t, "PUT", "/api/v1/repeater", `{"tone_hz":88.6}`); code != 400 {
+		t.Fatal("non-standard tone accepted")
 	}
 }
 
-// doRaw is like do but sends a raw string body.
-func doRaw(t *testing.T, method, url, rawBody string) (int, map[string]any) {
+func TestPTTRefusedAndNeverSent(t *testing.T) {
+	e := newEnv(t)
+	code, out := e.call(t, "PUT", "/api/v1/ptt", `{"on":true}`)
+	if code != 409 || out["code"] != "ERJCTED" {
+		t.Fatalf("ptt: %d %v", code, out)
+	}
+	code, _ = e.call(t, "POST", "/api/v1/civ", `{"frame":"FE FE 60 E0 1C 00 01 FD"}`)
+	if code != 409 {
+		t.Fatalf("raw ptt: %d", code)
+	}
+	if out := e.ok(t, "GET", "/api/v1/ptt", ""); out["on"] != false {
+		t.Fatalf("ptt state %v", out)
+	}
+	e.fake.Snapshot(func(f *transport.FakeRig) {
+		for _, fr := range f.Received {
+			if len(fr) == 8 && fr[4] == civ.C_CTL_PTT {
+				t.Fatalf("PTT write reached the radio: % x", fr)
+			}
+		}
+	})
+}
+
+func TestRawCIVRead(t *testing.T) {
+	e := newEnv(t)
+	if out := e.ok(t, "POST", "/api/v1/civ", `{"frame":"FE FE 60 E0 19 00 FD"}`); out["reply"] != "FE FE E0 60 19 00 60 FD" {
+		t.Fatalf("reply %v", out)
+	}
+}
+
+func TestMemoryEndpoints(t *testing.T) {
+	e := newEnv(t)
+	e.ok(t, "PUT", "/api/v1/memory/3", "")
+	if code, _ := e.call(t, "DELETE", "/api/v1/memory/3", ""); code != 400 {
+		t.Fatal("clear without confirm accepted")
+	}
+	e.ok(t, "PUT", "/api/v1/freq", `{"hz":145600000}`)
+	e.ok(t, "POST", "/api/v1/memory/3/recall", "")
+	if out := e.ok(t, "GET", "/api/v1/freq", ""); out["hz"].(float64) != 146940000 {
+		t.Fatalf("recall %v", out)
+	}
+	e.ok(t, "DELETE", "/api/v1/memory/3?confirm=true", "")
+	if code, _ := e.call(t, "PUT", "/api/v1/memory/200", ""); code != 400 {
+		t.Fatal("bad channel accepted")
+	}
+}
+
+func TestSplitAndSatellite(t *testing.T) {
+	e := newEnv(t)
+	out := e.ok(t, "PUT", "/api/v1/split", `{"on":true,"tx_vfo":"Sub"}`)
+	if out["sat_mode"] != true {
+		t.Fatalf("split Main/Sub should enable satellite mode: %v", out)
+	}
+	out = e.ok(t, "PUT", "/api/v1/satellite", `{"uplink_hz":145990000,"uplink_mode":"FM","uplink_tone_hz":67.0,"downlink_hz":437800000,"downlink_mode":"FM"}`)
+	if len(out["steps"].([]any)) < 6 {
+		t.Fatalf("steps %v", out)
+	}
+	sat := e.ok(t, "GET", "/api/v1/satellite", "")
+	if sat["sat_mode"] != true {
+		t.Fatalf("satellite %v", sat)
+	}
+}
+
+func TestPresetsCRUDAndApply(t *testing.T) {
+	e := newEnv(t)
+	code, _ := e.call(t, "GET", "/api/v1/presets", "")
+	if code != 200 {
+		t.Fatal("list failed")
+	}
+	body := `{"name":"club","kind":"repeater","repeater":{"output_hz":147120000,"shift":"+","offset_hz":600000,"tone_mode":"tone","tone_hz":100.0}}`
+	e.ok(t, "PUT", "/api/v1/presets/club", body)
+	out := e.ok(t, "POST", "/api/v1/presets/club/apply", "")
+	if out["applied"] != "club" {
+		t.Fatalf("apply %v", out)
+	}
+	if f := e.fake.Current(); f.Freq != 147_120_000 {
+		t.Fatalf("radio %+v", f)
+	}
+	if code, _ := e.call(t, "PUT", "/api/v1/presets/bad", `{"name":"bad","kind":"simplex","simplex":{"freq_hz":1,"mode":"FM"}}`); code != 400 {
+		t.Fatal("invalid preset accepted")
+	}
+	if code, _ := e.call(t, "POST", "/api/v1/presets/nope/apply", ""); code != 404 {
+		t.Fatal("missing preset applied")
+	}
+	e.ok(t, "DELETE", "/api/v1/presets/club", "")
+}
+
+func TestErrorMapping(t *testing.T) {
+	e := newEnv(t)
+	// The IC-910 NAKs a tuning step it does not know; unknown AGC names are 400.
+	if code, out := e.call(t, "PUT", "/api/v1/tuning-step", `{"hz":7}`); code != 400 || out["hamlib"].(float64) != -1 {
+		t.Fatalf("ts: %d %v", code, out)
+	}
+	if code, _ := e.call(t, "PUT", "/api/v1/agc", `{"value":"TURBO"}`); code != 400 {
+		t.Fatal("bad agc accepted")
+	}
+	e.ok(t, "PUT", "/api/v1/agc", `{"value":"slow"}`)
+	e.ok(t, "PUT", "/api/v1/rit", `{"select":"on"}`)
+	if out := e.ok(t, "GET", "/api/v1/rit", ""); out["select"] != "on" {
+		t.Fatalf("rit %v", out)
+	}
+}
+
+// --- WebSocket ---------------------------------------------------------------------
+
+func dialWS(t *testing.T, e *env) *websocket.Conn {
 	t.Helper()
-	req, err := http.NewRequest(method, url, strings.NewReader(rawBody))
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(e.ts.URL, "http")+"/ws", nil)
 	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
+		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, url, err)
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func readUntil(t *testing.T, c *websocket.Conn, match func(m map[string]any) bool) map[string]any {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		_, b, err := c.ReadMessage()
+		if err != nil {
+			t.Fatalf("ws read: %v", err)
+		}
+		var m map[string]any
+		json.Unmarshal(b, &m)
+		if match(m) {
+			return m
+		}
 	}
-	defer resp.Body.Close()
-	var out map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&out)
-	return resp.StatusCode, out
+}
+
+func TestWebSocketHelloEventsAndRPC(t *testing.T) {
+	e := newEnv(t)
+	c := dialWS(t, e)
+	hello := readUntil(t, c, func(m map[string]any) bool { return m["type"] == "hello" })
+	if hello["data"].(map[string]any)["state"] == nil {
+		t.Fatal("hello without state")
+	}
+
+	// A REST change is pushed as an event.
+	e.ok(t, "PUT", "/api/v1/freq", `{"hz":145500000}`)
+	ev := readUntil(t, c, func(m map[string]any) bool {
+		return m["type"] == "event" && m["data"].(map[string]any)["kind"] == "freq"
+	})
+	if ev["data"].(map[string]any)["hz"].(float64) != 145500000 {
+		t.Fatalf("event %v", ev)
+	}
+
+	// Front-panel tuning (a transceive broadcast) is pushed too.
+	e.fake.TurnDial(146_520_000)
+	ev = readUntil(t, c, func(m map[string]any) bool {
+		d, _ := m["data"].(map[string]any)
+		return m["type"] == "event" && d["source"] == "radio"
+	})
+	if ev["data"].(map[string]any)["hz"].(float64) != 146520000 {
+		t.Fatalf("radio event %v", ev)
+	}
+
+	// RPC over the socket uses the REST handlers.
+	req, _ := json.Marshal(map[string]any{"type": "request", "id": 7, "method": "PUT", "path": "/api/v1/mode", "body": map[string]any{"mode": "USB"}})
+	c.WriteMessage(websocket.TextMessage, req)
+	resp := readUntil(t, c, func(m map[string]any) bool { return m["type"] == "response" })
+	if resp["id"].(float64) != 7 || resp["status"].(float64) != 200 || resp["body"].(map[string]any)["mode"] != "USB" {
+		t.Fatalf("rpc %v", resp)
+	}
+	req, _ = json.Marshal(map[string]any{"type": "request", "id": "x", "method": "PUT", "path": "/api/v1/ptt", "body": map[string]any{"on": true}})
+	c.WriteMessage(websocket.TextMessage, req)
+	resp = readUntil(t, c, func(m map[string]any) bool { return m["type"] == "response" })
+	if resp["status"].(float64) != 409 {
+		t.Fatalf("ptt over ws %v", resp)
+	}
+	c.WriteMessage(websocket.TextMessage, []byte(`{"type":"ping"}`))
+	readUntil(t, c, func(m map[string]any) bool { return m["type"] == "pong" })
+	// Malformed requests get a 400 and never take the daemon down.
+	for _, bad := range []string{
+		`{"type":"request","path":"/ws"}`,
+		`{"type":"request","method":"GE T","path":"/api/v1/freq"}`,
+		`{"type":"request","path":"/api/v1/%zz"}`,
+		`{"type":"request","path":"/api/\u0000"}`,
+		`not json`,
+	} {
+		c.WriteMessage(websocket.TextMessage, []byte(bad))
+		resp = readUntil(t, c, func(m map[string]any) bool { return m["type"] == "response" })
+		if resp["status"].(float64) != 400 {
+			t.Fatalf("%s: %v", bad, resp)
+		}
+	}
+	e.ok(t, "GET", "/api/v1/info", "") // still alive
+}
+
+func TestSUnits(t *testing.T) {
+	for db, want := range map[int]string{0: "S9", 20: "S9+20", -6: "S8", -54: "S0", -60: "S0", -30: "S4"} {
+		if got := sUnits(db); got != want {
+			t.Errorf("sUnits(%d) = %s, want %s", db, got, want)
+		}
+	}
 }

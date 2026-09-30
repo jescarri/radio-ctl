@@ -1,387 +1,606 @@
 package transport
 
 import (
+	"io"
+	"net"
 	"sync"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 )
 
-// FakeRig implements Transport by emulating an IC-910. It parses incoming
-// CI-V frames (FE FE addr ctrl cmd [sub] data FD), updates its internal
-// state, and answers with ACK (0xFB) plus the correct read-back payload for
-// get/read commands — the same command bytes a real rig would see. It is the
-// CI-free test double: no serial port is ever opened.
+// FakeRig is a byte-accurate IC-910H emulator. It speaks real CI-V frames on a
+// byte stream (Serve) — including the half-duplex loopback echo — so the whole
+// transport, rig and protocol stack can be tested without hardware, and so
+// upstream Hamlib can be run against it over a pty as a conformance oracle.
+//
+// Its command coverage and reply shapes were taken from a read-only probe of a
+// real IC-910H (docs/COMMISSIONING.md): commands that unit NAKs (split read,
+// antenna, RIT 0x21, SWR/ALC/COMP meters, DCS, APF, notch, …) are NAK'd here
+// too, so tests cannot pass on features the radio does not have.
 type FakeRig struct {
-	// Addr is the expected CI-V address; frames addressed elsewhere are NAK'd.
-	Addr byte
+	mu sync.Mutex
 
-	events *EventListener
+	Addr byte // CI-V address (default 0x60)
+	Echo bool // emit the loopback echo of every received frame (real bus: true)
 
-	mu sync.Mutex // guards all state below
+	Bands   [2]Band // [0] = MAIN band, [1] = SUB band
+	CurBand int     // 0 = MAIN selected, 1 = SUB selected
+	MemMode bool    // memory mode selected (C_SET_MEM with no data)
+	MemCh   int     // selected memory channel
+	Mem     map[int]VFOState
 
-	// Operating state (per VFO).
-	Freq     uint64   // Hz, per active VFO (A or MAIN / B or SUB).
-	Mode     civ.Mode // LSB/USB/CW/RTTY/FM.
-	Passband int      // -1 normal (omit), civ.PD_NARROW_2 narrow.
+	Split     bool
+	SatMode   bool
+	BandScope bool
+	RITSelect byte // 1A 06: 0=off, 1=on, 2=sub dial
 
-	VFO byte // Active VFO: S_VFO_A, S_VFO_B, S_VFO_MAIN or S_VFO_SUB.
+	Levels map[byte]int  // C_CTL_LVL sub -> 0..255
+	Funcs  map[byte]byte // C_CTL_FUNC sub -> data byte
+	Params map[byte]int  // C_CTL_MEM sub (02 voxgain, 03 voxdelay, 04 antivox)
+	Att    byte          // attenuator dB (BCD on the wire: 0x00 / 0x20)
+	TS     byte          // tuning-step code (write-only on the real unit)
 
-	PTT bool // Keyed (C_CTL_PTT).
-	DCD bool // Data carrier detected (test-injectable).
+	SMeter      int  // raw 0..255
+	SquelchOpen bool // 15 01
+	PTT         bool
 
-	// NakCommands, when non-nil, lists CI-V commands FakeRig should NAK — a test
-	// hook for exercising rejection/rollback paths.
-	NakCommands map[byte]bool
+	// CW holds text received via C_SEND_CW (the emulator never transmits).
+	CW []string
+	// Received logs every frame the emulator was sent, in order.
+	Received [][]byte
 
-	Split byte // Last C_CTL_SPL sub (S_SPL_*).
-
-	// Levels: C_CTL_LVL sub -> value.
-	Levels map[byte]int
-
-	// Funcs: C_CTL_FUNC sub -> on/off.
-	Funcs map[byte]bool
-
-	// Meters: C_RD_SQSM sub -> reading (test-settable).
-	Meters map[byte]int
-
-	// Additional IC-910 state.
-	Ant      byte // S_ANT_1 / S_ANT_2.
-	Att      byte // S_ATT_* attenuator setting.
-	Power    byte // S_PWR_OFF/ON/STANDBY.
-	MemCh    int  // Selected memory channel (C_SET_MEM).
-	RIT      int  // Hz (C_CTL_RIT, sub RIT/XIT).
-	XIT      int  // Hz.
-	Step     int  // Tuning step (C_SET_TS), Hz.
-	Tone     int  // CTCSS in 0.1 Hz units (C_SET_TONE rptr/sql); DCS code when DTCS.
-	ToneDTCS bool
+	outMu sync.Mutex
+	out   io.Writer // stream to the controller while serving
 }
 
-// NewFakeRig returns a FakeRig with IC-910 defaults: 145.000 MHz, USB,
-// MAIN VFO, power on, antenna 1, default address 0x60.
+// Band is one of the IC-910's two receivers (MAIN/SUB), each with VFO A/B and
+// its own repeater settings.
+type Band struct {
+	VFO      [2]VFOState // [0] = VFO A, [1] = VFO B
+	Cur      int         // selected VFO within the band
+	Duplex   byte        // S_SPL_SIMPLEX / S_SPL_DUP_NEG / S_SPL_DUP_POS
+	OffsetHz uint64
+	RptrTone int // tenths of Hz (1B 00)
+	TSQLTone int // tenths of Hz (1B 01)
+}
+
+// VFOState is one VFO's frequency and mode.
+type VFOState struct {
+	Freq   uint64
+	Mode   byte // CI-V mode byte
+	Filter byte // 01 normal, 02 narrow
+}
+
+// NewFakeRig returns an emulator preloaded with the state observed on the
+// maintainer's radio during the read-only probe (146.940 MHz FM, -600 kHz,
+// 88.5 Hz tone, front-panel level positions), echo enabled.
 func NewFakeRig() *FakeRig {
-	return &FakeRig{
-		Addr:     DefaultAddr,
-		events:   NewEventListener(),
-		Freq:     145_000_000,
-		Mode:     civ.ModeUSB,
-		Passband: civ.PassbandOmit,
-		VFO:      civ.S_VFO_MAIN,
-		Power:    civ.S_PWR_ON,
-		Ant:      civ.S_ANT_1,
-		Att:      civ.S_ATT_OFF,
-		Levels:   make(map[byte]int),
-		Funcs:    make(map[byte]bool),
-		Meters:   make(map[byte]int),
+	f := &FakeRig{
+		Addr: DefaultAddr,
+		Echo: true,
+		Mem:  map[int]VFOState{},
+		Levels: map[byte]int{
+			civ.S_LV_AF: 48, civ.S_LV_RF: 255, civ.S_LV_SQL: 130, civ.S_LV_IF: 128,
+			civ.S_LV_NR: 72, civ.S_LV_CWPITCH: 211, civ.S_LV_RFPWR: 254,
+			civ.S_LV_MICGAIN: 90, civ.S_LV_KEYSPD: 67, civ.S_LV_COMP: 128,
+		},
+		Funcs: map[byte]byte{
+			civ.S_FUNC_PAMP: 0, civ.S_FUNC_AGC: civ.D_AGC_FAST, civ.S_FUNC_NB: 0,
+			civ.S_FUNC_NR: 0, civ.S_FUNC_ANF: 0, civ.S_FUNC_TONE: 0, civ.S_FUNC_TSQL: 0,
+			civ.S_FUNC_COMP: 0, civ.S_FUNC_VOX: 0, civ.S_FUNC_BKIN: 1, civ.S_FUNC_AFC: 0,
+		},
+		Params: map[byte]int{civ.S_MEM_VOXGAIN: 128, civ.S_MEM_VOXDELAY: 10, civ.S_MEM_ANTIVOX: 128},
+		SMeter: 16,
 	}
+	f.Bands[0] = Band{
+		VFO:      [2]VFOState{{146_940_000, byte(civ.ModeFM), 1}, {145_800_000, byte(civ.ModeFM), 1}},
+		Duplex:   civ.S_SPL_DUP_NEG,
+		OffsetHz: 600_000,
+		RptrTone: 885,
+		TSQLTone: 885,
+	}
+	f.Bands[1] = Band{
+		VFO:      [2]VFOState{{435_300_000, byte(civ.ModeUSB), 1}, {436_795_000, byte(civ.ModeFM), 1}},
+		Duplex:   civ.S_SPL_SIMPLEX,
+		OffsetHz: 5_000_000,
+		RptrTone: 885,
+		TSQLTone: 885,
+	}
+	return f
 }
 
-// Events returns the transceive-event listener so callers can register a
-// callback for unsolicited frames pushed by (or simulated on) the rig.
-func (r *FakeRig) Events() *EventListener { return r.events }
-
-// PushTransceive simulates an unsolicited frame pushed by the radio and
-// delivers it to registered event callbacks in order.
-func (r *FakeRig) PushTransceive(frame []byte) error { return r.events.Push(frame) }
-
-// Close stops the event listener. Safe to call multiple times.
-func (r *FakeRig) Close() error { return r.events.Close() }
-
-// SetMeter is a test helper: set a meter reading (C_RD_SQSM sub -> value).
-func (r *FakeRig) SetMeter(sub byte, v int) {
-	r.mu.Lock()
-	r.Meters[sub] = v
-	r.mu.Unlock()
+// cur returns the selected VFO of the selected band.
+func (f *FakeRig) cur() *VFOState {
+	b := &f.Bands[f.CurBand]
+	return &b.VFO[b.Cur]
 }
 
-// SetDCD is a test helper: inject data-carrier state.
-func (r *FakeRig) SetDCD(on bool) {
-	r.mu.Lock()
-	r.DCD = on
-	r.mu.Unlock()
+// Current returns a copy of the selected VFO state.
+func (f *FakeRig) Current() VFOState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return *f.cur()
 }
 
-// Transceive parses the frame, applies it to state, and returns ACK plus any
-// read-back payload for get/read commands.
-func (r *FakeRig) Transceive(frame []byte, wantData bool) (bool, []byte, error) {
-	cmd, sub, data, ok := parseFrame(r.Addr, frame)
-	if !ok {
-		return false, nil, nil // NAK: malformed or wrong address.
+// Snapshot runs fn with the emulator locked, for test inspection.
+func (f *FakeRig) Snapshot(fn func(f *FakeRig)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f)
+}
+
+// bandOf returns 0 (2 m), 1 (70 cm), 2 (23 cm) or -1 when hz is outside the
+// IC-910 USA ranges (144-148, 430-450, 1240-1300 MHz).
+func bandOf(hz uint64) int {
+	switch {
+	case hz >= 144_000_000 && hz <= 148_000_000:
+		return 0
+	case hz >= 430_000_000 && hz <= 450_000_000:
+		return 1
+	case hz >= 1_240_000_000 && hz <= 1_300_000_000:
+		return 2
 	}
-	if r.NakCommands != nil && r.NakCommands[cmd] {
-		return false, nil, nil // NAK: test hook
+	return -1
+}
+
+// Handle processes one controller frame and returns the radio's reply frame
+// (without the echo). It is exported so tests can drive the emulator directly.
+func (f *FakeRig) Handle(frame []byte) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Received = append(f.Received, append([]byte(nil), frame...))
+
+	h, body, ok := civ.SplitFrame(frame)
+	if !ok || h.To != f.Addr {
+		return nil // not for us: the real radio stays silent
+	}
+	ack := f.reply(civ.ACK, nil)
+	nak := f.reply(civ.NAK, nil)
+	data := func(b ...byte) []byte { return f.reply(h.Cmd, b) }
+
+	sub := -1
+	var arg []byte
+	if len(body) > 0 {
+		sub = int(body[0])
+		arg = body[1:]
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	switch cmd {
-	case civ.C_SET_FREQ:
-		if len(data) != 5 {
-			return false, nil, nil
-		}
-		r.Freq = civ.FromBCD(data)
-		return true, nil, nil
-
+	switch h.Cmd {
 	case civ.C_RD_FREQ:
-		bcd, err := civ.EncodeFreq(r.Freq)
-		if err != nil {
-			return false, nil, nil
+		if len(body) != 0 {
+			return nak
 		}
-		return true, bcd, nil
+		bcd, _ := civ.EncodeFreq(f.cur().Freq)
+		return data(bcd...)
 
-	case civ.C_SET_MODE:
-		if sub == nil {
-			return false, nil, nil
+	case civ.C_SET_FREQ:
+		if len(body) != 5 {
+			return nak
 		}
-		r.Mode = civ.DecodeMode(*sub, false)
-		if len(data) == 1 {
-			r.Passband = int(data[0])
-		} else {
-			r.Passband = civ.PassbandOmit
+		hz := civ.FromBCD(body)
+		nb := bandOf(hz)
+		if nb < 0 {
+			return nak
 		}
-		return true, nil, nil
+		other := f.Bands[1-f.CurBand]
+		if bandOf(other.VFO[other.Cur].Freq) == nb {
+			return nak // MAIN and SUB cannot sit on the same band
+		}
+		f.cur().Freq = hz
+		return ack
 
 	case civ.C_RD_MODE:
-		resp := []byte{byte(r.Mode)}
-		if r.Passband == civ.PD_NARROW_2 {
-			resp = append(resp, byte(civ.PD_NARROW_2))
+		if len(body) != 0 {
+			return nak
 		}
-		return true, resp, nil
+		return data(f.cur().Mode, f.cur().Filter)
+
+	case civ.C_SET_MODE:
+		if sub < 0 || len(arg) > 1 {
+			return nak
+		}
+		switch byte(sub) {
+		case byte(civ.ModeLSB), byte(civ.ModeUSB), byte(civ.ModeCW), byte(civ.ModeRTTY), byte(civ.ModeFM):
+		default:
+			return nak
+		}
+		filter := byte(1)
+		if len(arg) == 1 {
+			if arg[0] != 1 && arg[0] != 2 {
+				return nak
+			}
+			filter = arg[0]
+		}
+		f.cur().Mode, f.cur().Filter = byte(sub), filter
+		return ack
 
 	case civ.C_SET_VFO:
-		if sub == nil {
-			return false, nil, nil
+		if sub < 0 || len(arg) != 0 {
+			return nak
 		}
-		switch *sub {
-		case civ.S_VFO_A, civ.S_VFO_B, civ.S_VFO_MAIN, civ.S_VFO_SUB:
-			r.VFO = *sub
-			return true, nil, nil
+		b := &f.Bands[f.CurBand]
+		switch byte(sub) {
+		case civ.S_VFO_A:
+			b.Cur, f.MemMode = 0, false
+		case civ.S_VFO_B:
+			b.Cur, f.MemMode = 1, false
+		case civ.S_VFO_MAIN:
+			f.CurBand = 0
+		case civ.S_VFO_SUB:
+			f.CurBand = 1
 		case civ.S_VFO_XCHG:
-			if r.VFO == civ.S_VFO_MAIN {
-				r.VFO = civ.S_VFO_SUB
-			} else if r.VFO == civ.S_VFO_SUB {
-				r.VFO = civ.S_VFO_MAIN
-			} else if r.VFO == civ.S_VFO_A {
-				r.VFO = civ.S_VFO_B
-			} else {
-				r.VFO = civ.S_VFO_A
-			}
-			return true, nil, nil
+			f.Bands[0], f.Bands[1] = f.Bands[1], f.Bands[0]
+		case civ.S_VFO_BTOA:
+			b.VFO[1-b.Cur] = b.VFO[b.Cur]
 		default:
-			return false, nil, nil
+			return nak
 		}
+		return ack
 
 	case civ.C_SET_MEM:
-		if len(data) != 1 {
-			return false, nil, nil
+		switch len(body) {
+		case 0:
+			f.MemMode = true
+		case 1, 2:
+			ch := int(civ.FromBCDBE(body))
+			if ch < 1 || ch > 106 {
+				return nak
+			}
+			f.MemCh = ch
+		default:
+			return nak
 		}
-		r.MemCh = int(data[0])
-		return true, nil, nil
+		return ack
+
+	case civ.C_WR_MEM:
+		if f.MemCh < 1 {
+			return nak
+		}
+		f.Mem[f.MemCh] = *f.cur()
+		return ack
+
+	case civ.C_MEM2VFO:
+		m, ok := f.Mem[f.MemCh]
+		if !ok {
+			return nak
+		}
+		*f.cur() = m
+		f.MemMode = false
+		return ack
+
+	case civ.C_CLR_MEM:
+		if f.MemMode {
+			return nak // the radio refuses to clear the channel it is operating on
+		}
+		delete(f.Mem, f.MemCh)
+		return ack
+
+	case civ.C_R_O_DUP_OFFS:
+		if len(body) != 0 {
+			return nak
+		}
+		bcd, _ := civ.ToBCD(f.Bands[f.CurBand].OffsetHz/100, 6)
+		return data(bcd...)
+
+	case civ.C_CTL_DUP_OFFS:
+		if len(body) != civ.OffsetBytesIC910 {
+			return nak
+		}
+		f.Bands[f.CurBand].OffsetHz = civ.FromBCD(body) * 100
+		return ack
 
 	case civ.C_CTL_SCAN:
-		if sub == nil {
-			return false, nil, nil
+		if sub < 0 {
+			return nak
 		}
-		return true, nil, nil // Scan state is fire-and-forget in the emulator.
+		switch byte(sub) {
+		case civ.S_SCAN_STOP, civ.S_SCAN_START_MEM, civ.S_SCAN_PROG, civ.S_SCAN_RESUME_OFF, civ.S_SCAN_RESUME_ON:
+			return ack
+		}
+		return nak
 
 	case civ.C_CTL_SPL:
-		if sub == nil {
-			return false, nil, nil
+		if sub < 0 {
+			return nak // the IC-910 cannot report split/duplex state
 		}
-		r.Split = *sub
-		return true, nil, nil
+		switch byte(sub) {
+		case civ.S_SPL_OFF:
+			f.Split = false
+		case civ.S_SPL_ON:
+			f.Split = true
+		case civ.S_SPL_SIMPLEX, civ.S_SPL_DUP_NEG, civ.S_SPL_DUP_POS:
+			f.Bands[f.CurBand].Duplex = byte(sub)
+		default:
+			return nak
+		}
+		return ack
 
 	case civ.C_SET_TS:
-		if len(data) != 1 {
-			return false, nil, nil
+		if sub < 0 || len(arg) != 0 {
+			return nak // tuning step is write-only on the IC-910
 		}
-		r.Step = int(data[0])
-		return true, nil, nil
+		for _, ts := range civ.TuningStepsIC910 {
+			if ts.Code == byte(sub) {
+				f.TS = byte(sub)
+				return ack
+			}
+		}
+		return nak
 
 	case civ.C_CTL_ATT:
-		if sub == nil {
-			return false, nil, nil
+		if len(body) == 0 {
+			return data(f.Att)
 		}
-		switch *sub {
-		case civ.S_ATT_OFF, civ.S_ATT_6DB, civ.S_ATT_10DB, civ.S_ATT_20DB:
-			r.Att = *sub
-			return true, nil, nil
-		default:
-			return false, nil, nil
+		if len(arg) != 0 || (body[0] != 0x00 && body[0] != 0x20) {
+			return nak
 		}
-
-	case civ.C_CTL_ANT:
-		if sub == nil {
-			return false, nil, nil
-		}
-		switch *sub {
-		case civ.S_ANT_1, civ.S_ANT_2:
-			r.Ant = *sub
-			return true, nil, nil
-		default:
-			return false, nil, nil
-		}
+		f.Att = body[0]
+		return ack
 
 	case civ.C_CTL_LVL:
-		if sub == nil || len(data) != 1 || !knownLevel(*sub) {
-			return false, nil, nil
+		if sub < 0 {
+			return nak
 		}
-		r.Levels[*sub] = int(data[0])
-		return true, nil, nil
+		v, ok := f.Levels[byte(sub)]
+		if !ok {
+			return nak
+		}
+		if len(arg) == 0 {
+			bcd, _ := civ.EncodeLevel(v)
+			return data(append([]byte{byte(sub)}, bcd...)...)
+		}
+		if len(arg) != 2 || civ.DecodeLevel(arg) > 255 {
+			return nak
+		}
+		f.Levels[byte(sub)] = civ.DecodeLevel(arg)
+		return ack
 
 	case civ.C_RD_SQSM:
-		if sub == nil || !knownMeter(*sub) {
-			return false, nil, nil
+		switch {
+		case sub == civ.S_METER_SQL && len(arg) == 0:
+			if f.SquelchOpen {
+				return data(byte(sub), 1)
+			}
+			return data(byte(sub), 0)
+		case sub == civ.S_METER_SML && len(arg) == 0:
+			bcd, _ := civ.EncodeLevel(f.SMeter)
+			return data(append([]byte{byte(sub)}, bcd...)...)
 		}
-		v := r.Meters[*sub] // unset meters read back as 0.
-		return true, []byte{byte(v)}, nil
+		return nak
 
 	case civ.C_CTL_FUNC:
-		if sub == nil || len(data) != 1 || !knownFunc(*sub) {
-			return false, nil, nil
+		if sub < 0 {
+			return nak
 		}
-		r.Funcs[*sub] = data[0] != 0
-		return true, nil, nil
+		v, ok := f.Funcs[byte(sub)]
+		if !ok {
+			return nak
+		}
+		if len(arg) == 0 {
+			return data(byte(sub), v)
+		}
+		if len(arg) != 1 {
+			return nak
+		}
+		f.Funcs[byte(sub)] = arg[0]
+		return ack
 
 	case civ.C_SEND_CW:
-		return true, nil, nil // Morse transmission is fire-and-forget.
-
-	case civ.C_SET_PWR:
-		if sub == nil {
-			return false, nil, nil
+		if len(body) == 0 {
+			return nak
 		}
-		switch *sub {
-		case civ.S_PWR_OFF, civ.S_PWR_ON, civ.S_PWR_STANDBY:
-			r.Power = *sub
-			return true, nil, nil
-		default:
-			return false, nil, nil
-		}
+		f.CW = append(f.CW, string(body))
+		return ack
 
 	case civ.C_RD_TRXID:
-		return true, []byte("IC-910"), nil
-
-	case civ.C_CTL_MEM: // IC-910H parameters; store like levels.
-		if sub == nil || len(data) != 1 {
-			return false, nil, nil
+		if sub != 0x00 || len(arg) != 0 {
+			return nak
 		}
-		r.Levels[*sub] = int(data[0])
-		return true, nil, nil
+		return data(0x00, f.Addr)
+
+	case civ.C_CTL_MEM:
+		switch {
+		case sub == civ.S_MEM_VOXGAIN || sub == civ.S_MEM_ANTIVOX:
+			if len(arg) == 0 {
+				bcd, _ := civ.EncodeLevel(f.Params[byte(sub)])
+				return data(append([]byte{byte(sub)}, bcd...)...)
+			}
+			if len(arg) != 2 {
+				return nak
+			}
+			f.Params[byte(sub)] = civ.DecodeLevel(arg)
+			return ack
+		case sub == civ.S_MEM_VOXDELAY:
+			if len(arg) == 0 {
+				bcd, _ := civ.ToBCDBE(uint64(f.Params[byte(sub)]), 2)
+				return data(byte(sub), bcd[0])
+			}
+			if len(arg) != 1 {
+				return nak
+			}
+			f.Params[byte(sub)] = int(civ.FromBCDBE(arg))
+			return ack
+		case sub == civ.S_MEM_RIT || sub == civ.S_MEM_SATMODE910 || sub == civ.S_MEM_BANDSCOPE:
+			var cur byte
+			switch sub {
+			case civ.S_MEM_RIT:
+				cur = f.RITSelect
+			case civ.S_MEM_SATMODE910:
+				cur = boolByte(f.SatMode)
+			case civ.S_MEM_BANDSCOPE:
+				cur = boolByte(f.BandScope)
+			}
+			if len(arg) == 0 {
+				return data(byte(sub), cur)
+			}
+			if len(arg) != 1 {
+				return nak
+			}
+			switch sub {
+			case civ.S_MEM_RIT:
+				if arg[0] > 2 {
+					return nak
+				}
+				f.RITSelect = arg[0]
+			case civ.S_MEM_SATMODE910:
+				f.SatMode = arg[0] != 0
+			case civ.S_MEM_BANDSCOPE:
+				f.BandScope = arg[0] != 0
+			}
+			return ack
+		}
+		return nak
 
 	case civ.C_SET_TONE:
-		if sub == nil {
-			return false, nil, nil
-		}
-		switch *sub {
-		case civ.S_TONE_RPTR, civ.S_TONE_SQL:
-			r.ToneDTCS = false
-			// CTCSS is sent as tenths of Hz in 3 big-endian BCD bytes (Hamlib).
-			if len(data) >= 3 {
-				r.Tone = int(civ.FromBCDBE(data[:3]))
-			} else if len(data) >= 1 {
-				r.Tone = int(data[0])
-			}
-			return true, nil, nil
-		case civ.S_TONE_DTCS:
-			r.ToneDTCS = true
-			if len(data) >= 1 {
-				r.Tone = int(data[0])
-			}
-			return true, nil, nil
+		var tone *int
+		switch sub {
+		case civ.S_TONE_RPTR:
+			tone = &f.Bands[f.CurBand].RptrTone
+		case civ.S_TONE_SQL:
+			tone = &f.Bands[f.CurBand].TSQLTone
 		default:
-			return false, nil, nil
+			return nak // no DCS on the IC-910
 		}
+		if len(arg) == 0 {
+			bcd, _ := civ.ToBCDBE(uint64(*tone), 6)
+			return data(append([]byte{byte(sub)}, bcd...)...)
+		}
+		if len(arg) != 3 {
+			return nak
+		}
+		*tone = int(civ.FromBCDBE(arg))
+		return ack
 
 	case civ.C_CTL_PTT:
-		if sub == nil || len(data) != 1 {
-			return false, nil, nil
+		if sub != civ.S_PTT {
+			return nak
 		}
-		r.PTT = data[0] != 0
-		return true, nil, nil
-
-	case civ.C_CTL_RIT:
-		if sub == nil || len(data) != 5 {
-			return false, nil, nil
+		if len(arg) == 0 {
+			return data(byte(sub), boolByte(f.PTT))
 		}
-		v := int(civ.FromBCD(data))
-		switch *sub {
-		case civ.S_RIT_RIT:
-			r.RIT = v
-		case civ.S_RIT_XIT:
-			r.XIT = v
-		default:
-			return false, nil, nil
+		if len(arg) != 1 || arg[0] > 1 {
+			return nak
 		}
-		return true, nil, nil
+		f.PTT = arg[0] == 1
+		return ack
+	}
+	return nak // C_CTL_ANT, C_CTL_RIT, C_SET_PWR, …: not supported by the IC-910
+}
 
-	// Fire-and-forget memory operations: acknowledged, no state change needed.
-	case civ.C_WR_MEM, civ.C_MEM2VFO, civ.C_CLR_MEM:
-		return true, nil, nil
+func boolByte(b bool) byte {
+	if b {
+		return 1
+	}
+	return 0
+}
 
-	default:
-		return false, nil, nil // NAK: unknown command.
+func (f *FakeRig) reply(cmd byte, data []byte) []byte {
+	out := []byte{civ.PR, civ.PR, civ.CTRLID, f.Addr, cmd}
+	out = append(out, data...)
+	return append(out, civ.FI)
+}
+
+// Serve speaks CI-V on rw until it fails: every complete frame is echoed (when
+// Echo is set) and answered. Front-panel events (TurnDial, SetFrontPanelMode)
+// are pushed onto the same stream while serving.
+func (f *FakeRig) Serve(rw io.ReadWriter) error {
+	f.attach(rw)
+	return f.serve(rw)
+}
+
+// attach makes rw the stream front-panel events are pushed to.
+func (f *FakeRig) attach(rw io.ReadWriter) {
+	f.outMu.Lock()
+	f.out = rw
+	f.outMu.Unlock()
+}
+
+func (f *FakeRig) serve(rw io.ReadWriter) error {
+	defer func() {
+		f.outMu.Lock()
+		f.out = nil
+		f.outMu.Unlock()
+	}()
+
+	buf := make([]byte, 256)
+	var cur []byte
+	for {
+		n, err := rw.Read(buf)
+		for _, c := range buf[:n] {
+			if len(cur) == 0 && c != civ.PR {
+				continue
+			}
+			if c == civ.PR && len(cur) > 2 {
+				cur = cur[:0]
+			}
+			cur = append(cur, c)
+			if c == civ.FI {
+				frame := append([]byte(nil), cur...)
+				cur = cur[:0]
+				f.respond(frame)
+			}
+		}
+		if err != nil {
+			return err
+		}
 	}
 }
 
-// knownLevel reports whether sub is a valid C_CTL_LVL level (S_LV_*).
-func knownLevel(sub byte) bool {
-	switch sub {
-	case civ.S_LV_AF, civ.S_LV_RF, civ.S_LV_SQL, civ.S_LV_IF, civ.S_LV_APF,
-		civ.S_LV_NR, civ.S_LV_CWPITCH, civ.S_LV_RFPWR, civ.S_LV_MICGAIN,
-		civ.S_LV_KEYSPD, civ.S_LV_NOTCHF, civ.S_LV_COMP, civ.S_LV_VOXGAIN,
-		civ.S_LV_ANTIVOX, civ.S_LV_CONTRAST, civ.S_LV_BRIGHT:
-		return true
+func (f *FakeRig) respond(frame []byte) {
+	reply := f.Handle(frame)
+	var out []byte
+	f.mu.Lock()
+	echo := f.Echo
+	f.mu.Unlock()
+	if echo {
+		out = append(out, frame...)
 	}
-	return false
+	out = append(out, reply...)
+	f.write(out)
 }
 
-// knownFunc reports whether sub is a valid C_CTL_FUNC function (S_FUNC_*).
-func knownFunc(sub byte) bool {
-	switch sub {
-	case civ.S_FUNC_PAMP, civ.S_FUNC_AGC, civ.S_FUNC_NB, civ.S_FUNC_APF,
-		civ.S_FUNC_NR, civ.S_FUNC_ANF, civ.S_FUNC_TONE, civ.S_FUNC_TSQL,
-		civ.S_FUNC_COMP, civ.S_FUNC_VOX, civ.S_FUNC_BKIN, civ.S_FUNC_AFC,
-		civ.S_FUNC_DIAL_LK, civ.S_FUNC_SATM:
-		return true
+func (f *FakeRig) write(b []byte) {
+	if len(b) == 0 {
+		return
 	}
-	return false
+	f.outMu.Lock()
+	defer f.outMu.Unlock()
+	if f.out != nil {
+		_, _ = f.out.Write(b)
+	}
 }
 
-// knownMeter reports whether sub is a valid C_RD_SQSM meter (S_METER_*).
-func knownMeter(sub byte) bool {
-	switch sub {
-	case civ.S_METER_SQL, civ.S_METER_SML, civ.S_METER_RFML,
-		civ.S_METER_SWR, civ.S_METER_ALC, civ.S_METER_COMP:
-		return true
-	}
-	return false
+// TurnDial simulates the operator tuning the selected VFO from the front
+// panel: the state changes and a transceive broadcast (FE FE 00 60 00 <freq>
+// FD) is pushed, exactly like the real radio with CI-V transceive on.
+func (f *FakeRig) TurnDial(hz uint64) {
+	f.mu.Lock()
+	f.cur().Freq = hz
+	bcd, _ := civ.EncodeFreq(hz)
+	frame := append([]byte{civ.PR, civ.PR, civ.BCASTID, f.Addr, civ.C_SND_FREQ}, bcd...)
+	f.mu.Unlock()
+	f.write(append(frame, civ.FI))
 }
 
-// parseFrame validates the preamble, address, control byte and terminator,
-// then splits out cmd / sub / data for known sub-command-bearing commands.
-func parseFrame(addr byte, frame []byte) (cmd byte, sub *byte, data []byte, ok bool) {
-	if len(frame) < 6 || frame[0] != civ.PR || frame[1] != civ.PR || frame[len(frame)-1] != civ.FI {
-		return 0, nil, nil, false
-	}
-	if frame[2] != addr || frame[3] != civ.CTRLID {
-		return 0, nil, nil, false
-	}
-	cmd = frame[4]
-	body := frame[5 : len(frame)-1]
+// SetFrontPanelMode simulates a mode change on the radio's front panel and
+// pushes the transceive broadcast (FE FE 00 60 01 <mode> <filter> FD).
+func (f *FakeRig) SetFrontPanelMode(mode, filter byte) {
+	f.mu.Lock()
+	f.cur().Mode, f.cur().Filter = mode, filter
+	frame := []byte{civ.PR, civ.PR, civ.BCASTID, f.Addr, civ.C_SND_MODE, mode, filter, civ.FI}
+	f.mu.Unlock()
+	f.write(frame)
+}
 
-	switch cmd {
-	case civ.C_SET_MODE, civ.C_SET_VFO, civ.C_CTL_SCAN, civ.C_CTL_SPL,
-		civ.C_CTL_ATT, civ.C_CTL_ANT, civ.C_CTL_LVL, civ.C_RD_SQSM,
-		civ.C_CTL_FUNC, civ.C_SET_PWR, civ.C_CTL_MEM, civ.C_SET_TONE,
-		civ.C_CTL_PTT, civ.C_CTL_RIT:
-		if len(body) < 1 {
-			return 0, nil, nil, false
-		}
-		s := body[0]
-		sub = &s
-		data = body[1:]
-	default:
-		data = body
-	}
-	return cmd, sub, data, true
+// NewFakeLink connects a Link to f through an in-memory pipe, so the complete
+// transport path (guards, echo discard, reply matching, async routing) runs
+// against the emulator. Closing the Link stops the emulator.
+func NewFakeLink(f *FakeRig, cfg LinkConfig) *Link {
+	ctrl, radio := net.Pipe()
+	f.attach(radio) // before returning, so an immediate TurnDial is not lost
+	go func() {
+		_ = f.serve(radio)
+		radio.Close()
+	}()
+	return NewLink(ctrl, cfg)
 }

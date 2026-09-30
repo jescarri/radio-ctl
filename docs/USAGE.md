@@ -1,278 +1,249 @@
-# radio-ctl — usage guide
+# radio-ctl usage
 
-How to build, run, and drive the IC-910 control daemon. Read top to bottom for a
-first run; use the section index below to jump straight to what you need.
-
-**Index:** [Build](#building) · [Run the daemon](#running-the-daemon) ·
-[CLI client](#cli-client-rigctl-golang) · [HTTP API](#http-api) ·
-[WebSocket stream](#websocket-event-stream) · [Real radio hookup](#real-radio-hookup) ·
-[Safety](#safety-notes) · [Troubleshooting](#troubleshooting)
-
----
-
-## Building
-
-Requires **Go 1.24+** and (for real-radio use) access to the serial device.
-
-```bash
-go build -o bin/radio-ctl ./cmd/radio-ctl      # the daemon
-go build -o bin/rigctl-golang ./cmd/rigctl-golang   # the CLI client
-```
-
-Verify:
-
-```bash
-./bin/radio-ctl --version
-./bin/rigctl-golang --version
-```
-
-Or use the Makefile:
-
-```bash
-make build      # builds radio-ctl, rigctl-golang, and rigctl-live into bin/
-make test       # full suite with the race detector
-make run-fake   # daemon against the emulator (no radio)
-make run DEVICE=/dev/ttyUSB0 BAUD=19200   # daemon against a real radio
-```
-
----
+[Run](#running-the-daemon) · [Web console](#web-console) · [Clients](#connecting-clients) · [Presets](#presets-repeaters-and-satellites) ·
+[REST API](#rest-api) · [WebSocket](#websocket) · [CLI tools](#cli-tools) · [Safety](#safety) ·
+[Troubleshooting](#troubleshooting)
 
 ## Running the daemon
 
-The daemon wires one CI-V writer to one state engine and exposes it on two
-surfaces at once: **rigctld** (TCP) and **HTTP/WS**.
-
-### Without hardware (emulator)
-
 ```bash
-./bin/radio-ctl --fake-rig
-```
-
-This uses the built-in IC-910 `FakeRig` — no radio, no serial port. Ideal for
-developing a UI or trying the protocol. It listens on the default addresses
-(`:4532` and `:8080`).
-
-### With a real IC-910
-
-```bash
+make build
 ./bin/radio-ctl --device /dev/ttyUSB0 --baud 19200
 ```
 
-### All flags
+The user needs access to the port (`sudo usermod -aG dialout $USER`, then log in again).
+On start radio-ctl reads the radio (frequency, satellite mode), selects the MAIN band
+like Hamlib does, reads everything else it can, and prints `radio online`.
 
 | Flag | Default | Meaning |
-|------|---------|---------|
-| `--fake-rig` | off | Use the built-in IC-910 emulator instead of a real radio |
-| `--device PATH` | — | Serial device (e.g. `/dev/ttyUSB0`). Required unless `--fake-rig` |
-| `--baud N` | `19200` | Serial baud rate (IC-910 default) |
-| `--rigctld-addr HOST:PORT` | `:4532` | rigctld wire-protocol listen address |
-| `--api-addr HOST:PORT` | `:8080` | HTTP + WebSocket listen address |
-| `--legacy-responses` | off | Emit Hamlib 4.x `OK`/`ERR` instead of modern `RPRT <code>` |
-| `--meter-poll DURATION` | off | Background meter poll interval (e.g. `1s`); streams to WebSocket clients |
-| `--block-ptt` | off | Refuse live PTT keying entirely (receive-only / monitoring setups) |
-| `--version` | — | Print version and exit |
+|---|---|---|
+| `--device PATH` | — | CI-V serial port (required unless `--fake-rig`) |
+| `--baud N` | 19200 | 300, 1200, 4800, 9600 or 19200 — must match the radio's CI-V baud menu |
+| `--civ-addr HEX` | 0x60 | radio CI-V address |
+| `--fake-rig` | off | built-in IC-910 emulator (no hardware) |
+| `--rigctld-addr` | `:4532` | rigctld listener (empty disables) |
+| `--api-addr` | `:8080` | REST/WebSocket/console listener (empty disables) |
+| `--vfo` | off | rigctld VFO mode (`rigctld -o`) |
+| `--password SECRET` | — | require `\password <md5 of SECRET>` (`rigctld -A`) |
+| `--read-only` | off | refuse every frame that is not a query — observe, never change |
+| `--allow-transmit` | off | allow PTT, CW and VOX. **Off by default** |
+| `--mode-quirk` | off | firmware with FM/RTTY codes swapped (`HAVE_WEIRD_IC910_MODES`) |
+| `--db FILE` | `~/.config/radio-ctl/radio-ctl.db` | SQLite database: satellites, repeaters, simplex channels, settings |
+| `--presets FILE` | `~/.config/radio-ctl/presets.json` | legacy presets, imported once when the database is first created |
+| `--meter-poll D` | 1s | S-meter/squelch polling for the event stream (0 disables) |
+| `--civ-trace` | off | log every CI-V frame |
+| `--log-level` | info | debug / info / warn / error |
 
-Example — pin to localhost, legacy responses, 1 s meter polling:
+Both listeners bind all interfaces by default; on a shared network use
+`--rigctld-addr 127.0.0.1:4532 --api-addr 127.0.0.1:8080` or `--password`.
 
-```bash
-./bin/radio-ctl --device /dev/ttyUSB0 \
-    --rigctld-addr 127.0.0.1:4532 --api-addr 127.0.0.1:8080 \
-    --legacy-responses --meter-poll 1s
-```
+## Web console
 
-The daemon runs until it receives `SIGINT`/`SIGTERM`, then shuts down cleanly.
+Open `http://host:8080/`. The console is built into the binary; it talks to the
+daemon over the WebSocket and REST API, so it shows every change as it happens,
+including tuning on the radio's front panel or from Gpredict/WSJT-X.
 
----
+- **Radio**: a copy of the IC-910 front panel with MAIN and SUB displays, mode, filter,
+  duplex, tone, satellite and band keys, level knobs (drag, scroll or use the arrow
+  keys), tuning dials and memory write/recall. Scroll over a digit to tune at that
+  place. Click a band to select it.
+- **Repeaters**: type an output frequency and radio-ctl proposes the shift and offset
+  from the Region 2 band plan (2 m ±600 kHz, 70 cm ±5 MHz, 23 cm −12 MHz). Add a tone,
+  then save and tune in one click; *Tune+Mx* also writes a memory channel.
+  - *Import CSV* reads columns by header name, in any order: `name`,
+    `output_mhz` or `output_hz`, `shift` (`+`/`-`/`none`), `offset_khz` or `offset_hz`,
+    `tone_hz`, `tone_mode` (`none`/`tone`/`tsql`), `callsign`, `location`, `notes`.
+  - A missing shift or offset comes from the band plan.
+- **Satellites**: add, edit or delete satellites and their transponders.
+  - *Set up* puts the radio in satellite mode with both frequencies, modes and the tone.
+  - The passband tuner moves the downlink through a linear transponder, and the uplink
+    follows it (inverting or not).
+  - Doppler tracking is not built in yet; use Gpredict for it.
+- **Settings**: theme, daemon information, simplex channels and YAML
+  export/import (merge or replace).
 
-## CLI client (`rigctl-golang`)
+The theme follows the system dark/light setting; the header button cycles
+Auto → dark → light.
 
-A `rigctl`-compatible client for the wire protocol. It speaks both the short
-single-letter commands and the long names, and accepts several commands per
-invocation (sent in order).
+Keyboard on the Radio tab (ignored while a form field has focus; `?` shows the list):
 
-### Options
+| Keys | Action |
+|---|---|
+| `0-9` `.` `,` | type a frequency: `145.5`, `1455`, `146940`, `4351` (→ 435.1 MHz) |
+| `Enter` / `Esc` / `Backspace` | set / cancel / edit the typed frequency |
+| `↑` `↓` | tune by the tuning step (`Shift`: ×10) |
+| `PgUp` `PgDn` | next / previous band |
+| `Tab` | switch MAIN / SUB |
+| `M` `N` `D` `T` | next mode, narrow filter, duplex (simplex → − → +), tone (off → T → TSQL) |
+| `S` `X` | satellite mode, exchange MAIN/SUB |
 
-| Option | Meaning |
-|--------|---------|
-| `-r, --rig-file HOST:PORT` | rigctld endpoint (default `localhost:4532`) |
-| `--timeout MS` | Per-command timeout (default `5000`) |
-| `-m, --model ID` | Radio model number (informational; server is IC-910) |
-| `-s, --serial-speed N` | Serial speed (ignored for TCP endpoints) |
-| `-c, --civaddr ID` | CI-V address (informational) |
-| `-v / -q` | Verbose / quiet |
-| `-` | Read commands from standard input |
-
-### Common commands
-
-| Command | Long form | Meaning |
-|---------|-----------|---------|
-| `f` / `F <hz>` | `get_freq` / `set_freq` | Read / set frequency (Hz) |
-| `m` / `M <mode> [pb]` | `get_mode` / `set_mode` | Read / set mode (`LSB USB CW FM`) + optional passband |
-| `v` / `V [vfo]` | `get_vfo` / `set_vfo` | Active VFO (`MAIN SUB A B`) |
-| `i` / `I <hz>` | `get_rit` / `set_rit` | RIT offset (Hz) |
-| `x` / `X <hz> [mode]` | `get_xit` / `set_xit` | XIT offset (Hz) |
-| `s` / `S <meter> [val]` | `get_level`/`set_level` family | Meters & levels (`SQL SWR ALC COMP …`) |
-| `a` / `A <db>` | `get_att` / `set_att` | Attenuation |
-| `n` / `N <hz>` | `get_ctcss_tone` / `set_ctcss_tone` | CTCSS tone (Hz) |
-| `d` / `D <code>` | `get_dcs_code` / `set_dcs_code` | DCS code |
-| `j` / `J <n>` | `get_mem` / `set_mem` | Memory channel |
-| `t <0\|1>` / `T <0\|1>` | `get_dcd` / `set_ptt` | Data-carrier detect / PTT keying |
-| `z` / `Z <hz>` | `get_ts` / `set_ts` | Tuning step |
-| `*` | `reset` | Reset the rig |
-
-Responses are `RPRT 0` (success) or `RPRT <negative>` / `ERR` (failure), matching
-upstream rigctld. With `--legacy-responses` on the daemon you'll see `OK`/`ERR`.
-
-### Examples
-
-```bash
-./bin/rigctl-golang f                          # → 145000000
-./bin/rigctl-golang F 435000000                # set 435 MHz      → RPRT 0
-./bin/rigctl-golang M USB                      # set mode USB     → RPRT 0
-./bin/rigctl-golang F 145000000 M USB v MAIN   # several at once
-./bin/rigctl-golang get_freq get_mode          # long names work too
-```
-
----
-
-## Live console (`rigctl-live`)
-
-A tiny interactive console that uses **both** surfaces at once: a live view over
-the WebSocket (state + events pushed from any client) and command control over
-rigctld. Great for hands-on monitoring while you drive the radio.
+**Developing the console** (Node.js 20+; source in `ui/`, Svelte 5 + Vite):
 
 ```bash
-./bin/radio-ctl --fake-rig &        # or your real-radio invocation
-./bin/rigctl-live -ws ws://localhost:8080/ws -rig localhost:4532
+make run-fake            # daemon with the emulator on :8080
+make ui-dev              # http://localhost:5173 with hot reload, proxied to the daemon
+make ui-test             # svelte-check, Vitest unit/component tests, Playwright browser tests
+make ui                  # build into web/dist, then `make build` embeds it
 ```
 
-At the prompt, type rigctl commands (`f`, `F 145000000 M USB`, `T 1`, …) and see
-responses prefixed `[rig]`; state changes and meter events stream in prefixed
-`[ws]`. `help` lists commands; `quit` (or Ctrl-D) exits. It also works with piped
-stdin for scripting:
+To point the dev server at another daemon, set `RADIO_CTL_API=http://host:8080`.
+Playwright starts its own fake-rig daemon on ports 18080/14532 with a throwaway
+database, so it never uses the radio. The built `web/dist` is checked in, so building
+the Go code does not need Node.js.
+
+## Connecting clients
+
+Anything that speaks to `rigctld` works; select **Hamlib NET rigctl (model 2)** with
+address `host:4532`.
+
+- **Gpredict** (satellites): Radios → add, host `localhost`, port `4532`, type
+  *Duplex TRX*, VFO Up **Sub**, VFO Down **Main**. Gpredict's split request turns the
+  IC-910's satellite mode on, after which Main/Sub address the two receivers (see
+  [COMMANDS.md](COMMANDS.md)). Apply a satellite preset first to set modes and tones.
+- **WSJT-X / JTDX**: Radio *Hamlib NET rigctl*, Network server `localhost:4532`, PTT
+  method *VOX* or hardware — **CAT PTT is refused unless the daemon runs with
+  `--allow-transmit`**.
+- **fldigi**: Hamlib → NET rigctl, device `localhost:4532`.
+- **Hamlib CLI**: `rigctl -m 2 -r localhost:4532 f m l STRENGTH`.
+
+## Data: satellites, repeaters, simplex (SQLite + YAML)
+
+Everything you store lives in one SQLite file (`--db`). A new database starts with ISS,
+SO-50, RS-44, AO-7, the commissioning repeater and the 2 m / 70 cm calling
+frequencies (or, on first start, the contents of an existing `presets.json`).
 
 ```bash
-printf 'f\nF 145000000\nm\n' | ./bin/rigctl-live -rig localhost:4532
+curl -s localhost:8080/api/v1/export > backup.yaml                          # backup
+curl -s -X POST --data-binary @backup.yaml 'localhost:8080/api/v1/import?mode=merge'
+curl -s -X POST localhost:8080/api/v1/satellites -d '{"name":"PO-101","norad_id":43678,
+  "transponders":[{"name":"FM","uplink_low_hz":437500000,"downlink_low_hz":145900000,"tone_hz":141.3}]}'
+curl -s -X POST localhost:8080/api/v1/repeaters -d '{"name":"W6ABC","output_hz":147120000,"tone_hz":100}'
 ```
 
----
+A transponder is `fm` (single frequencies), `linear` or `linear_inverting` (passbands:
+`uplink_low_hz`/`uplink_high_hz`, `downlink_low_hz`/`downlink_high_hz`). YAML uses the
+same field names as JSON; entries are matched by name on import.
 
-## HTTP API
+## Presets: repeaters and satellites
 
-Base URL: `http://localhost:8080` (or your `--api-addr`). JSON in, JSON out.
-
-| Method & path | Purpose |
-|---------------|---------|
-| `GET /healthz` | Liveness probe |
-| `GET /api/v1/state` | Full authoritative state snapshot |
-| `GET` / `POST /api/v1/freq` | Read / set frequency |
-| `GET` / `POST /api/v1/mode` | Read / set mode + passband |
-| `POST /api/v1/ptt` | Key PTT on/off |
-| `GET /api/v1/dcd` | Data-carrier detect |
-| `GET /api/v1/meters` | S/SWR/ALC/COMP readings |
-| `GET` / `POST /api/v1/mem` | Read / select memory channel |
-| `GET` / `POST /api/v1/satellite` | Satellite uplink/downlink pairing |
-| `GET` / `POST /api/v1/bandscope` | Bandscope panel on/off + sweep interval |
-| `GET` / `POST` / `DELETE /api/v1/memory` | List / import / clear memory channels |
-
-### Examples
+Presets are a single list over the stored data: every repeater and simplex channel,
+and every satellite transponder (named after the satellite, or `RS-44 (Linear)` when it
+has several), applied atomically so no other client can interleave. Creating a preset
+creates the matching repeater, simplex channel or satellite. Check current satellite
+frequencies with AMSAT before a pass.
 
 ```bash
-# Full state
-curl -s localhost:8080/api/v1/state
-# → {"vfo":"MAIN","freq_hz":145000000,"mode":"USB","passband":-1,
-#    "meters":{"s_meter_sql":0,"swr":0,"alc":0,"comp":0}, ...}
+curl -s localhost:8080/api/v1/presets | jq '.[].name'
+curl -s -X POST localhost:8080/api/v1/presets/SO-50/apply | jq .steps
 
-# Set frequency (Hz)
-curl -s -X POST localhost:8080/api/v1/freq -d '{"hz":435000000}'
+# Repeater: output frequency, shift, offset, tone mode (none | tone | tsql)
+curl -s -X PUT localhost:8080/api/v1/presets/club -d '{
+  "name": "club", "kind": "repeater", "description": "Club repeater",
+  "repeater": {"output_hz": 147120000, "shift": "+", "offset_hz": 600000,
+               "tone_mode": "tone", "tone_hz": 100.0, "band": "Main", "memory": 12}}'
 
-# Set mode
-curl -s -X POST localhost:8080/api/v1/mode -d '{"mode":"USB"}'
+# Satellite: uplink/downlink on different bands; satellite mode is switched on
+curl -s -X PUT localhost:8080/api/v1/presets/AO-7B -d '{
+  "name": "AO-7B", "kind": "satellite",
+  "satellite": {"uplink_hz": 432150000, "uplink_mode": "LSB",
+                "downlink_hz": 145950000, "downlink_mode": "USB", "inverting": true}}'
 
-# Key PTT (gated by the daemon's PTT policy)
-curl -s -X POST localhost:8080/api/v1/ptt -d '{"on":true}'
-
-# Meters
-curl -s localhost:8080/api/v1/meters
-# → {"s_meter_sql":1,"swr":0,"alc":0,"comp":0}
-
-# Import memory channels (JSON array)
-curl -s -X POST localhost:8080/api/v1/memory \
-     -d '[{"channel":3,"freq_hz":145230000,"mode":"USB"}]'
-
-# Clear a channel — confirmation required
-curl -s -X DELETE "localhost:8080/api/v1/memory?channel=3&confirm=true"
+# Simplex
+curl -s -X PUT localhost:8080/api/v1/presets/uhf-simplex -d '{
+  "name": "uhf-simplex", "kind": "simplex", "simplex": {"freq_hz": 446000000, "mode": "FM"}}'
 ```
 
-Request bodies use the field names shown above (`hz`, `mode`, `on`, `mem`,
-`downlink_hz`/`uplink_hz`, etc.). Errors return a non-2xx status with an
-`{"error": "..."}` body.
+Repeater presets leave satellite mode, select the band, set frequency, FM, duplex
+direction and offset, tone and tone squelch, and optionally store the result in a memory
+channel. Satellite presets switch satellite mode on and program uplink (SUB by default)
+and downlink (MAIN). If your radio shows the TX indicator on the MAIN band in satellite
+mode, set `"uplink_band": "Main"`. The file (`--presets`) can be edited by hand; it is
+validated at start-up.
 
----
+## REST API
 
-## WebSocket event stream
+JSON in and out. Errors are `{"error", "code", "hamlib"}` with HTTP 400 (bad argument),
+409 (the radio or the transmit interlock refused), 501 (not available on the IC-910),
+504 (radio timeout). VFO fields accept `VFOA VFOB Main Sub MainA MainB SubA SubB MEM`;
+omitted = current VFO. Main/Sub always mean the two receivers.
 
-Connect to `ws://localhost:8080/ws`. On connect you receive an initial **state
-hello** (the current snapshot), then a live stream of events as the radio state
-changes — state changes, PTT, DCD, and (when `--meter-poll` is on) meter updates.
+| Method & path | Body / query | Purpose |
+|---|---|---|
+| `GET /api/v1/info`, `/caps` | | daemon, safety flags; capabilities & limits |
+| `GET /api/v1/state` | `?refresh=true` | cached state; refresh re-reads the radio |
+| `GET/PUT /api/v1/vfo` | `{"vfo":"Sub"}` | selected VFO |
+| `GET/PUT /api/v1/freq` | `?vfo=` / `{"vfo","hz"}` | frequency |
+| `GET/PUT /api/v1/mode` | `{"vfo","mode","width_hz"}` | mode (LSB USB CW FM); width omitted = normal |
+| `GET /api/v1/levels`, `GET/PUT /api/v1/levels/{name}` | `{"value":0.5}` | AF RF SQL NR RFPOWER MICGAIN COMP VOXGAIN ANTIVOX (0-1), IF KEYSPD CWPITCH VOXDELAY ATT PREAMP |
+| `GET /api/v1/funcs`, `GET/PUT /api/v1/funcs/{name}` | `{"on":true}` | NB NR ANF AFC COMP TONE TSQL FBKIN VOX SATMODE SCOPE |
+| `GET /api/v1/meters` | | S-meter (dB, raw, S-units), squelch |
+| `GET/PUT /api/v1/split` | `{"on","tx_vfo","tx_hz","tx_mode"}` | split (Main/Sub → satellite mode) |
+| `GET/PUT /api/v1/repeater` | `{"shift","offset_hz","tone_mode","tone_hz","tsql_hz"}` | repeater settings |
+| `GET/PUT /api/v1/tuning-step` | `{"hz":12500}` | tuning step |
+| `GET/PUT /api/v1/agc` | `{"value":"SLOW"}` | AGC |
+| `GET/PUT /api/v1/rit` | `{"select":"on"}` | RIT switch (off/on/subdial) |
+| `GET/PUT /api/v1/ptt` | `{"on":true}` | PTT (PUT refused unless `--allow-transmit`) |
+| `PUT /api/v1/memory/select` | `{"channel":12}` | select memory channel |
+| `PUT /api/v1/memory/{ch}` | | store current VFO in channel |
+| `POST /api/v1/memory/{ch}/recall` | | copy channel to VFO |
+| `DELETE /api/v1/memory/{ch}?confirm=true` | | clear channel |
+| `POST /api/v1/vfo-op`, `/scan` | `{"op":"XCHG"}` / `{"op":"MEM"}` | VFO/memory ops, memory scan |
+| `GET/PUT /api/v1/satellite` | satellite preset body | satellite state / ad-hoc setup |
+| `GET /api/v1/presets`, `GET/PUT/DELETE /api/v1/presets/{name}`, `POST …/{name}/apply` | | presets |
+| `POST /api/v1/civ` | `{"frame":"FE FE 60 E0 03 FD"}` | raw CI-V (interlocks apply) |
+| `GET/POST /api/v1/satellites`, `GET/PUT/DELETE /api/v1/satellites/{id}` | satellite with `transponders` | satellite catalog (PUT replaces, transponder IDs are kept) |
+| `POST /api/v1/satellites/{id}/transponders`, `PUT/DELETE …/transponders/{tid}` | transponder | edit one transponder |
+| `POST /api/v1/satellites/{id}/transponders/{tid}/apply` | `{"downlink_hz":145950000}` (optional) | satellite mode + both receivers; linear passbands move the uplink with the downlink (inverted for inverting transponders); omitted = centre |
+| `GET/POST /api/v1/repeaters`, `GET/PUT/DELETE /api/v1/repeaters/{id}`, `POST …/{id}/apply` | repeater; apply takes `{"memory_channel":9}` | repeaters; shift/offset default from the band plan |
+| `GET /api/v1/repeaters/suggest?output_hz=` | | band-plan shift/offset for quick entry |
+| `GET/POST /api/v1/simplex`, `GET/PUT/DELETE /api/v1/simplex/{id}`, `POST …/{id}/apply` | simplex channel | simplex channels |
+| `GET/PUT /api/v1/settings` | JSON object (`null` deletes a key) | UI settings |
+| `GET /api/v1/export` | `?format=json` | YAML (or JSON) backup of everything |
+| `POST /api/v1/import` | YAML/JSON body, `?mode=merge` (default) or `replace` | restore; all-or-nothing, errors name the bad entry |
 
-Minimal client (Node.js):
+## WebSocket
 
-```js
-const ws = new WebSocket("ws://localhost:8080/ws");
-ws.onmessage = (e) => console.log(JSON.parse(e.data));
+`ws://host:8080/ws`. On connect the server sends
+`{"type":"hello","data":{"info":{…},"state":{…}}}`, then an
+`{"type":"event","data":{…}}` for every change — from rigctld clients, the API, or the
+radio's front panel (`"source":"radio"`, needs CI-V transceive enabled in the radio's
+menu) — plus S-meter/squelch events at `--meter-poll`. Event kinds: `freq mode vfo
+level func meter squelch split repeater tone memory satellite preset ptt`.
+
+Any REST call can be made over the socket:
+
+```json
+→ {"type":"request","id":1,"method":"PUT","path":"/api/v1/freq","body":{"vfo":"Main","hz":145500000}}
+← {"type":"response","id":1,"status":200,"body":{"vfo":"Main","hz":145500000}}
 ```
 
-Because the daemon shares one state engine across all surfaces, a change made by
-a rigctl client (or Gpredict) is pushed to every connected WebSocket client.
+`{"type":"ping"}` → `{"type":"pong"}`. The browser console at `http://host:8080/` uses
+only this socket.
 
----
+## CLI tools
 
-## Real radio hookup
+- `rigctl-golang` — rigctl syntax against any rigctld:
+  `./bin/rigctl-golang -r localhost:4532 F 145500000 M USB f m l STRENGTH`.
+  `M USB` fills the passband with 0; `-` reads commands from stdin; `-o` for VFO mode.
+- `rigctl-live` — interactive: type rigctl commands, watch the live event stream.
+- `civ-guard` — read-only CI-V firewall for testing *any* CAT program on the real radio
+  safely: `./bin/civ-guard -device /dev/ttyUSB0 -link /tmp/ic910-ro -log guard.log`, then
+  point the program at `/tmp/ic910-ro`. Only queries are forwarded; everything else
+  (including PTT) gets a local NAK and a `BLOCK` log line.
 
-1. **Cable** — ICOM 8-pin DIN CAT lead from the IC-910 to an FTDI USB-serial
-   adapter on the machine running `radio-ctl`.
-2. **Baud rate** — match both sides; the IC-910 default is **19200**. Set the
-   radio's CI-V address (default `0x60`) to match.
-3. **Permissions** — you need read/write on the serial device. On Linux, add
-   your user to the `dialout` group (`sudo usermod -aG dialout $USER`, then
-   re-login), or run with appropriate privileges.
-4. **Verify** — start the daemon and do a read-only check:
+## Safety
 
-   ```bash
-   ./bin/radio-ctl --device /dev/ttyUSB0 --baud 19200 &
-   ./bin/rigctl-golang f        # should return the radio's current frequency
-   ./bin/rigctl-golang m        # should return the current mode
-   ```
-
-> **Note:** this daemon and a Hamlib `rigctld` must not both drive the same
-> serial port at once — pick one owner of the CAT link.
-
----
-
-## Safety notes
-
-- **PTT is gated.** Live PTT keying goes through a policy gate. Run with
-  `--block-ptt` to refuse it entirely (recommended for receive-only or
-  monitoring setups). Even when allowed, treat PTT as a deliberate action — it
-  transmits RF.
-- **Memory clears are destructive.** The HTTP `DELETE /api/v1/memory` endpoint
-  requires an explicit `confirm=true`; without it the request is rejected.
-- **Reads self-heal.** Over the half-duplex link, readbacks can transiently
-  fail; the engine falls back to its last-known cache instead of erroring, so a
-  flaky wire doesn't break a connected UI.
-
----
+- Transmit (PTT, CW, VOX on, raw PTT/CW frames) is refused unless `--allow-transmit`;
+  the refusal happens before a frame is built and again in the transport.
+- `--read-only` refuses every non-query frame in the transport.
+- Clearing a memory needs `?confirm=true`.
 
 ## Troubleshooting
 
-| Symptom | Likely cause / fix |
-|---------|--------------------|
-| `open /dev/ttyUSB0: ... permission denied` | Add your user to the `dialout` group and re-login |
-| `no response from radio` | Wrong baud rate or CI-V address; check the cable and that no other CAT client owns the port |
-| Client can't connect on `:4532` | Daemon not running, or a different `--rigctld-addr`; confirm with `ss -ltnp \| grep 4532` |
-| Commands return `RPRT <negative>` | The rig NAK'd the command — check the argument range for that command |
-| Meter values look stale | Enable `--meter-poll` (e.g. `1s`) to stream fresh readings over WebSocket |
-
-To inspect raw CI-V traffic on the wire, set `RADIO_CTL_CIV_DEBUG=1` when
-running the daemon — it dumps each TX/RX frame.
+| Symptom | Check |
+|---|---|
+| `radio not answering` at start | baud matches the radio's CI-V menu; CI-V address; cable; `--civ-trace` |
+| a command returns `-9` / HTTP 409 | the radio NAK'd it: not available on the IC-910 (see [COMMISSIONING.md](COMMISSIONING.md)) or out of band |
+| front-panel changes not pushed | enable CI-V Transceive in the radio's set mode |
+| client hangs after a get | the client expects `RPRT 0` after gets (non-Hamlib behaviour); use ERP (`+f`) |
+| Main/Sub mix-up in a rigctld client | outside satellite mode Main/Sub mean VFO A/B (Hamlib semantics); use MainA/SubA to force bands |
