@@ -45,3 +45,27 @@ describe('Radio event handling', () => {
     expect(radio.lastError).toBe('tune: Command rejected by the rig');
   });
 });
+
+describe('tracking updates', () => {
+  it('keeps the tracker status and logs state changes', async () => {
+    const { testRadio } = await import('./testing');
+    const { radio } = testRadio();
+    radio.receive({ type: 'tracking', data: { state: 'waiting', satellite: 'RS-44', transponder: 'Linear', simulate: false, stop_at_los: true, updates: 0, downlink_shift_hz: 0, uplink_shift_hz: 0 } });
+    radio.receive({ type: 'tracking', data: { state: 'paused', reason: 'uplink moved', satellite: 'RS-44', transponder: 'Linear', simulate: false, stop_at_los: true, updates: 3, downlink_shift_hz: 0, uplink_shift_hz: 0 } });
+    expect(radio.tracking?.state).toBe('paused');
+    expect(radio.log[0].text).toContain('RS-44 Linear: paused — uplink moved');
+  });
+
+  it('bumps orbit and catalog versions on the right events', async () => {
+    const { testRadio } = await import('./testing');
+    const { radio } = testRadio();
+    const c = radio.catalogVersion;
+    const o = radio.orbitVersion;
+    radio.apply({ kind: 'catalog', name: 'station', text: 'updated' });
+    expect([radio.catalogVersion, radio.orbitVersion]).toEqual([c, o + 1]);
+    radio.apply({ kind: 'catalog', name: 'repeater', text: 'created' });
+    expect([radio.catalogVersion, radio.orbitVersion]).toEqual([c + 1, o + 1]);
+    radio.apply({ kind: 'catalog', name: 'satellite', text: 'updated' });
+    expect([radio.catalogVersion, radio.orbitVersion]).toEqual([c + 2, o + 2]);
+  });
+});

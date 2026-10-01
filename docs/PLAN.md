@@ -308,6 +308,18 @@ radio-ctrl/
 19. Offline tolerance: service worker caches last-known state; STALE banner on
     WS drop; reconnect resync (ties to 17).
 
+### Phase 5 — Satellite tracking (done)
+20. SatNOGS DB catalog and CelesTrak element sets mirrored into SQLite with background
+    sync (`internal/satdb`); catalog filters incl. an IC-910 duplex filter; one-click
+    import into the operating catalog.
+21. SGP4 pass prediction, look angles, ground tracks and footprints (`internal/orbit`),
+    validated against the Vallado reference implementation.
+22. Doppler tracker (`internal/tracker`): AOS pre-positioning, operator-following on the
+    downlink, pause on foreign uplink changes, stop at LOS, simulation under
+    `--read-only`; never touches PTT.
+23. Tracking page: world map, sky plot, IC-910-style frequency display, pass list,
+    station from browser location / grid / map.
+
 ## 5. Testing strategy
 - **Unit:** frame codec BCD round-trips, ACK/NAK, mode/level byte maps — table-driven, pure Go.
 - **Integration:** fake-rig stub emulating IC-910 responses; full API exercised without hardware.

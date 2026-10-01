@@ -2,7 +2,8 @@
 // ApiError carrying the server's message and Hamlib code (e.g. ERJCTED when
 // the radio or the transmit interlock refused a command).
 import type {
-  ApplyResult, ImportResult, Info, RadioState, Repeater, Satellite, Simplex, Transponder,
+  ApplyResult, CatalogEntry, CatalogFilter, CatalogStatus, ImportResult, Info, OrbitInfo, PassesResponse, Position,
+  RadioState, Repeater, Satellite, Simplex, Station, TLE, TrackingStatus, TrackResponse, Transponder,
 } from './types';
 
 export class ApiError extends Error {
@@ -28,7 +29,7 @@ export class Api {
     if (body !== undefined) {
       init.body = typeof body === 'string' ? body : JSON.stringify(body);
       (init.headers as Record<string, string>)['Content-Type'] =
-        typeof body === 'string' ? 'application/yaml' : 'application/json';
+        typeof body === 'string' ? (path.startsWith('/api/v1/tle') ? 'text/plain' : 'application/yaml') : 'application/json';
     }
     const res = await this.fetcher(this.base + path, init);
     const text = await res.text();
@@ -74,6 +75,8 @@ export class Api {
   updateSatellite = (id: number, s: Satellite) => this.put<Satellite>(`/api/v1/satellites/${id}`, s);
   deleteSatellite = (id: number) => this.del(`/api/v1/satellites/${id}`);
   addTransponder = (id: number, t: Transponder) => this.post<Satellite>(`/api/v1/satellites/${id}/transponders`, t);
+  updateTransponder = (id: number, tid: number, t: Transponder) =>
+    this.put<Satellite>(`/api/v1/satellites/${id}/transponders/${tid}`, t);
   applyTransponder = (id: number, tid: number, downlinkHz?: number) =>
     this.post<ApplyResult>(`/api/v1/satellites/${id}/transponders/${tid}/apply`, downlinkHz ? { downlink_hz: downlinkHz } : {});
   tuneTransponder = (id: number, tid: number, downlinkHz: number) =>
@@ -102,6 +105,61 @@ export class Api {
   };
   importYAML = (yaml: string, mode: 'merge' | 'replace') =>
     this.request<ImportResult>('POST', `/api/v1/import?mode=${mode}`, yaml);
+
+  // Satellite tracking
+  station = () => this.get<Station>('/api/v1/station');
+  putStation = (s: Station) => this.put<Station>('/api/v1/station', s);
+  setFavorite = (id: number, favorite: boolean) => this.put<Satellite>(`/api/v1/satellites/${id}/favorite`, { favorite });
+
+  catalog = (f: CatalogFilter = {}) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(f)) {
+      if (v === undefined || v === '' || v === false) continue;
+      q.set(k, v === true ? '1' : String(v));
+    }
+    return this.get<{ total: number; offset: number; satellites: CatalogEntry[] }>(`/api/v1/catalog?${q}`);
+  };
+  catalogChannels = (norad: number) =>
+    this.get<{ norad_id: number; name: string; transponders: Transponder[]; skipped?: string[] }>(`/api/v1/catalog/${norad}/channels`);
+  catalogEntry = (norad: number) => this.get<CatalogEntry>(`/api/v1/catalog/${norad}`);
+  catalogStatus = () => this.get<CatalogStatus>('/api/v1/catalog/status');
+  syncCatalog = (what: 'all' | 'catalog' | 'tle' = 'all') =>
+    this.post<{ status: CatalogStatus }>(`/api/v1/catalog/sync?what=${what}`);
+  addFromCatalog = (norad: number, replace = false) =>
+    this.post<{ satellite: Satellite; created: boolean; skipped?: string[]; tle: string }>(
+      `/api/v1/catalog/${norad}/add${replace ? '?replace=1' : ''}`,
+    );
+
+  tle = (norad: number) => this.get<TLE>(`/api/v1/tle/${norad}`);
+  putTLE = (text: string) => this.put<TLE>('/api/v1/tle', text);
+  deleteTLE = (norad: number) => this.del(`/api/v1/tle/${norad}`);
+
+  passes = (o: { hours?: number; min_el?: number; norad?: number[]; favorites?: boolean } = {}) => {
+    const q = new URLSearchParams();
+    if (o.hours) q.set('hours', String(o.hours));
+    if (o.min_el !== undefined) q.set('min_el', String(o.min_el));
+    if (o.norad?.length) q.set('norad', o.norad.join(','));
+    if (o.favorites) q.set('favorites', '1');
+    return this.get<PassesResponse>(`/api/v1/passes?${q}`);
+  };
+  positions = (norad?: number[]) =>
+    this.get<{ time: string; has_station: boolean; positions: Position[] }>(
+      '/api/v1/positions' + (norad?.length ? `?norad=${norad.join(',')}` : ''),
+    );
+  orbit = (norad: number) => this.get<OrbitInfo>(`/api/v1/orbit/${norad}`);
+  track = (norad: number, pass = false) => this.get<TrackResponse>(`/api/v1/orbit/${norad}/track${pass ? '?pass=1' : ''}`);
+  /** Samples between two times (a pass replay). */
+  trackRange = (norad: number, from: Date, to: Date, stepS = 5) =>
+    this.get<TrackResponse>(
+      `/api/v1/orbit/${norad}/track?${new URLSearchParams({ from: from.toISOString(), to: to.toISOString(), step: `${stepS}s` })}`,
+    );
+
+  tracking = () => this.get<TrackingStatus>('/api/v1/tracking');
+  startTracking = (c: { satellite_id: number; transponder_id: number; downlink_hz?: number; stop_at_los?: boolean }) =>
+    this.post<TrackingStatus>('/api/v1/tracking', c);
+  tuneTracking = (downlinkHz: number) => this.put<TrackingStatus>('/api/v1/tracking', { downlink_hz: Math.round(downlinkHz) });
+  resumeTracking = () => this.post<TrackingStatus>('/api/v1/tracking/resume');
+  stopTracking = () => this.del<TrackingStatus>('/api/v1/tracking');
 }
 
 export const api = new Api();

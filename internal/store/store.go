@@ -76,6 +76,63 @@ var migrations = []string{
 		key   TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);`,
+	// 2: satellite tracking — favourites and provenance, the SatNOGS catalog
+	// mirror, orbital elements and sync bookkeeping.
+	`ALTER TABLE satellites ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE satellites ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';
+	ALTER TABLE transponders ADD COLUMN satnogs_uuid TEXT NOT NULL DEFAULT '';
+	CREATE TABLE catalog_satellites (
+		norad_id  INTEGER PRIMARY KEY,
+		sat_id    TEXT NOT NULL DEFAULT '',
+		name      TEXT NOT NULL,
+		names     TEXT NOT NULL DEFAULT '',
+		status    TEXT NOT NULL DEFAULT '',
+		operator  TEXT NOT NULL DEFAULT '',
+		countries TEXT NOT NULL DEFAULT '',
+		website   TEXT NOT NULL DEFAULT '',
+		launched  TEXT NOT NULL DEFAULT '',
+		updated   TEXT NOT NULL DEFAULT ''
+	);
+	CREATE TABLE catalog_transmitters (
+		uuid           TEXT PRIMARY KEY,
+		norad_id       INTEGER NOT NULL,
+		description    TEXT NOT NULL DEFAULT '',
+		type           TEXT NOT NULL DEFAULT '',
+		alive          INTEGER NOT NULL DEFAULT 0,
+		status         TEXT NOT NULL DEFAULT '',
+		uplink_low     INTEGER NOT NULL DEFAULT 0,
+		uplink_high    INTEGER NOT NULL DEFAULT 0,
+		downlink_low   INTEGER NOT NULL DEFAULT 0,
+		downlink_high  INTEGER NOT NULL DEFAULT 0,
+		downlink_drift INTEGER NOT NULL DEFAULT 0,
+		mode           TEXT NOT NULL DEFAULT '',
+		uplink_mode    TEXT NOT NULL DEFAULT '',
+		invert         INTEGER NOT NULL DEFAULT 0,
+		baud           REAL NOT NULL DEFAULT 0,
+		service        TEXT NOT NULL DEFAULT '',
+		updated        TEXT NOT NULL DEFAULT ''
+	);
+	CREATE INDEX catalog_transmitters_norad ON catalog_transmitters(norad_id);
+	CREATE TABLE tles (
+		norad_id   INTEGER PRIMARY KEY,
+		name       TEXT NOT NULL DEFAULT '',
+		line1      TEXT NOT NULL,
+		line2      TEXT NOT NULL,
+		epoch      TEXT NOT NULL,
+		source     TEXT NOT NULL,
+		fetched_at TEXT NOT NULL
+	);
+	CREATE TABLE sync_status (
+		what      TEXT PRIMARY KEY,
+		synced_at TEXT NOT NULL DEFAULT '',
+		attempted TEXT NOT NULL DEFAULT '',
+		ok        INTEGER NOT NULL DEFAULT 0,
+		message   TEXT NOT NULL DEFAULT '',
+		count     INTEGER NOT NULL DEFAULT 0
+	);`,
+	// 3: where each transponder's CTCSS tone came from.
+	`ALTER TABLE transponders ADD COLUMN tone_source TEXT NOT NULL DEFAULT '';
+	UPDATE transponders SET tone_source = 'manual' WHERE tone_hz != 0;`,
 }
 
 // Open opens (creating if needed) the database at path and migrates it.
@@ -153,8 +210,8 @@ func conflict(err error, what, name string) error {
 
 // --- satellites ---------------------------------------------------------------
 
-const satCols = `id, name, norad_id, status, notes`
-const tpCols = `id, name, type, uplink_low_hz, uplink_high_hz, downlink_low_hz, downlink_high_hz, uplink_mode, downlink_mode, tone_hz, uplink_band, notes`
+const satCols = `id, name, norad_id, status, notes, favorite, source`
+const tpCols = `id, name, type, uplink_low_hz, uplink_high_hz, downlink_low_hz, downlink_high_hz, uplink_mode, downlink_mode, tone_hz, uplink_band, notes, satnogs_uuid, tone_source`
 
 func scanTransponders(ctx context.Context, q querier, satID int64) ([]Transponder, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+tpCols+` FROM transponders WHERE satellite_id = ? ORDER BY id`, satID)
@@ -166,7 +223,7 @@ func scanTransponders(ctx context.Context, q querier, satID int64) ([]Transponde
 	for rows.Next() {
 		var t Transponder
 		if err := rows.Scan(&t.ID, &t.Name, &t.Type, &t.UplinkLowHz, &t.UplinkHighHz, &t.DownlinkLowHz,
-			&t.DownlinkHighHz, &t.UplinkMode, &t.DownlinkMode, &t.ToneHz, &t.UplinkBand, &t.Notes); err != nil {
+			&t.DownlinkHighHz, &t.UplinkMode, &t.DownlinkMode, &t.ToneHz, &t.UplinkBand, &t.Notes, &t.SatnogsUUID, &t.ToneSource); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -184,7 +241,7 @@ func (s *Store) Satellites() ([]Satellite, error) {
 	var out []Satellite
 	for rows.Next() {
 		var sat Satellite
-		if err := rows.Scan(&sat.ID, &sat.Name, &sat.NoradID, &sat.Status, &sat.Notes); err != nil {
+		if err := rows.Scan(&sat.ID, &sat.Name, &sat.NoradID, &sat.Status, &sat.Notes, &sat.Favorite, &sat.Source); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -216,7 +273,7 @@ func (s *Store) satelliteWhere(q querier, where string, arg any) (Satellite, err
 	ctx := context.Background()
 	var sat Satellite
 	err := q.QueryRowContext(ctx, `SELECT `+satCols+` FROM satellites WHERE `+where, arg).
-		Scan(&sat.ID, &sat.Name, &sat.NoradID, &sat.Status, &sat.Notes)
+		Scan(&sat.ID, &sat.Name, &sat.NoradID, &sat.Status, &sat.Notes, &sat.Favorite, &sat.Source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sat, ErrNotFound
 	}
@@ -230,9 +287,9 @@ func (s *Store) satelliteWhere(q querier, where string, arg any) (Satellite, err
 func insertTransponders(ctx context.Context, q querier, satID int64, tps []Transponder) error {
 	for _, t := range tps {
 		if _, err := q.ExecContext(ctx, `INSERT INTO transponders (satellite_id, name, type, uplink_low_hz, uplink_high_hz,
-			downlink_low_hz, downlink_high_hz, uplink_mode, downlink_mode, tone_hz, uplink_band, notes)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, satID, t.Name, t.Type, t.UplinkLowHz, t.UplinkHighHz, t.DownlinkLowHz,
-			t.DownlinkHighHz, t.UplinkMode, t.DownlinkMode, t.ToneHz, t.UplinkBand, t.Notes); err != nil {
+			downlink_low_hz, downlink_high_hz, uplink_mode, downlink_mode, tone_hz, uplink_band, notes, satnogs_uuid, tone_source)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, satID, t.Name, t.Type, t.UplinkLowHz, t.UplinkHighHz, t.DownlinkLowHz,
+			t.DownlinkHighHz, t.UplinkMode, t.DownlinkMode, t.ToneHz, t.UplinkBand, t.Notes, t.SatnogsUUID, t.ToneSource); err != nil {
 			return err
 		}
 	}
@@ -254,8 +311,8 @@ func (s *Store) CreateSatellite(sat Satellite) (Satellite, error) {
 
 func createSatellite(q querier, sat Satellite) (int64, error) {
 	ctx := context.Background()
-	res, err := q.ExecContext(ctx, `INSERT INTO satellites (name, norad_id, status, notes) VALUES (?,?,?,?)`,
-		sat.Name, sat.NoradID, sat.Status, sat.Notes)
+	res, err := q.ExecContext(ctx, `INSERT INTO satellites (name, norad_id, status, notes, favorite, source) VALUES (?,?,?,?,?,?)`,
+		sat.Name, sat.NoradID, sat.Status, sat.Notes, sat.Favorite, sat.Source)
 	if err != nil {
 		return 0, err
 	}
@@ -277,8 +334,8 @@ func (s *Store) UpdateSatellite(id int64, sat Satellite) (Satellite, error) {
 
 func updateSatellite(q querier, id int64, sat Satellite) error {
 	ctx := context.Background()
-	res, err := q.ExecContext(ctx, `UPDATE satellites SET name=?, norad_id=?, status=?, notes=? WHERE id=?`,
-		sat.Name, sat.NoradID, sat.Status, sat.Notes, id)
+	res, err := q.ExecContext(ctx, `UPDATE satellites SET name=?, norad_id=?, status=?, notes=?, favorite=?, source=? WHERE id=?`,
+		sat.Name, sat.NoradID, sat.Status, sat.Notes, sat.Favorite, sat.Source, id)
 	if err != nil {
 		return err
 	}
@@ -312,9 +369,9 @@ func updateSatellite(q querier, id int64, sat Satellite) error {
 		}
 		keep[tid] = true
 		if _, err := q.ExecContext(ctx, `UPDATE transponders SET name=?, type=?, uplink_low_hz=?, uplink_high_hz=?,
-			downlink_low_hz=?, downlink_high_hz=?, uplink_mode=?, downlink_mode=?, tone_hz=?, uplink_band=?, notes=?
+			downlink_low_hz=?, downlink_high_hz=?, uplink_mode=?, downlink_mode=?, tone_hz=?, uplink_band=?, notes=?, satnogs_uuid=?, tone_source=?
 			WHERE id=?`, t.Name, t.Type, t.UplinkLowHz, t.UplinkHighHz, t.DownlinkLowHz, t.DownlinkHighHz,
-			t.UplinkMode, t.DownlinkMode, t.ToneHz, t.UplinkBand, t.Notes, tid); err != nil {
+			t.UplinkMode, t.DownlinkMode, t.ToneHz, t.UplinkBand, t.Notes, t.SatnogsUUID, t.ToneSource, tid); err != nil {
 			return err
 		}
 	}
@@ -326,6 +383,36 @@ func updateSatellite(q querier, id int64, sat Satellite) error {
 		}
 	}
 	return insertTransponders(ctx, q, id, fresh)
+}
+
+// SetFavorite marks or unmarks a satellite as a favourite.
+func (s *Store) SetFavorite(id int64, on bool) (Satellite, error) {
+	res, err := s.db.Exec(`UPDATE satellites SET favorite=? WHERE id=?`, on, id)
+	if err != nil {
+		return Satellite{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Satellite{}, ErrNotFound
+	}
+	return s.Satellite(id)
+}
+
+// SetSource changes where a satellite came from (see Satellite.Source).
+func (s *Store) SetSource(id int64, source string) error {
+	_, err := s.db.Exec(`UPDATE satellites SET source=? WHERE id=?`, source, id)
+	return err
+}
+
+// MarkEdited takes a SatNOGS-sourced satellite out of automatic catalog
+// updates (after a hand edit). Other sources are left as they are.
+func (s *Store) MarkEdited(id int64) error {
+	_, err := s.db.Exec(`UPDATE satellites SET source=? WHERE id=? AND source=?`, SourceEdited, id, SourceSatnogs)
+	return err
+}
+
+// SatelliteByNorad returns the first satellite with this NORAD number.
+func (s *Store) SatelliteByNorad(norad int) (Satellite, error) {
+	return s.satelliteWhere(s.db, `norad_id = ? ORDER BY id LIMIT 1`, norad)
 }
 
 // DeleteSatellite removes a satellite and its transponders.

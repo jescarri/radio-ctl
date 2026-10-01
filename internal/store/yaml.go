@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/orbit"
 )
 
 // ExportVersion is the document format version written by Export.
@@ -23,6 +25,9 @@ type Document struct {
 	Repeaters  []Repeater     `json:"repeaters" yaml:"repeaters"`
 	Simplex    []Simplex      `json:"simplex" yaml:"simplex"`
 	Settings   map[string]any `json:"settings,omitempty" yaml:"settings,omitempty"`
+	// TLEs are the orbital elements in use (so a backup restores tracking
+	// without network access).
+	TLEs []TLE `json:"tles,omitempty" yaml:"tles,omitempty"`
 }
 
 // Snapshot returns everything in the store as a Document.
@@ -41,6 +46,9 @@ func (s *Store) Snapshot() (Document, error) {
 	if doc.Settings, err = s.Settings(); err != nil {
 		return doc, err
 	}
+	if doc.TLEs, err = s.TLEs(); err != nil {
+		return doc, err
+	}
 	return doc, nil
 }
 
@@ -51,7 +59,7 @@ func (s *Store) ExportYAML() ([]byte, error) {
 		return nil, err
 	}
 	var buf bytes.Buffer
-	buf.WriteString("# radio-ctl data export — satellites, repeaters, simplex channels, settings.\n")
+	buf.WriteString("# radio-ctl data export — satellites, repeaters, simplex channels, settings, orbital elements.\n")
 	buf.WriteString("# Import with: curl -X POST --data-binary @file.yaml 'http://HOST:8080/api/v1/import?mode=merge'\n")
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -79,6 +87,7 @@ type ImportResult struct {
 	Repeaters  Counts     `json:"repeaters"`
 	Simplex    Counts     `json:"simplex"`
 	Settings   int        `json:"settings"`
+	TLEs       int        `json:"tles"`
 }
 
 // Counts of created and updated entries.
@@ -129,6 +138,20 @@ func ParseDocument(data []byte) (Document, error) {
 			return doc, invalid("simplex channel %q appears twice", doc.Simplex[i].Name)
 		}
 		names["smx:"+doc.Simplex[i].Name] = true
+	}
+	for i := range doc.TLEs {
+		t := &doc.TLEs[i]
+		sat, err := orbit.Parse(t.Name, t.Line1, t.Line2)
+		if errors.Is(err, orbit.ErrDeepSpace) {
+			continue
+		}
+		if err != nil {
+			return doc, invalid("tles[%d] %q: %s", i, t.Name, err)
+		}
+		t.NoradID, t.Line1, t.Line2, t.Epoch = sat.NoradID, sat.Line1, sat.Line2, sat.Epoch
+		if t.Source == "" {
+			t.Source = "import"
+		}
 	}
 	return doc, nil
 }
@@ -197,6 +220,16 @@ func (s *Store) Import(data []byte, mode ImportMode) (ImportResult, error) {
 			res.Simplex.Created++
 		}
 		res.Settings = len(doc.Settings)
+		for _, t := range doc.TLEs {
+			if _, err := q.ExecContext(ctx, `INSERT INTO tles (norad_id, name, line1, line2, epoch, source, fetched_at)
+				VALUES (?,?,?,?,?,?,?) ON CONFLICT(norad_id) DO UPDATE SET name=excluded.name, line1=excluded.line1,
+				line2=excluded.line2, epoch=excluded.epoch, source=excluded.source, fetched_at=excluded.fetched_at
+				WHERE excluded.epoch >= tles.epoch`, t.NoradID, t.Name, t.Line1, t.Line2,
+				t.Epoch.UTC().Format(time.RFC3339Nano), t.Source, t.FetchedAt.UTC().Format(time.RFC3339)); err != nil {
+				return fmt.Errorf("tle %d: %w", t.NoradID, err)
+			}
+			res.TLEs++
+		}
 		return putSettings(q, doc.Settings)
 	})
 	var ve *ValidationError

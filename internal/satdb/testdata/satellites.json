@@ -1,0 +1,232 @@
+[
+ {
+  "sat_id": "HHSS-6325-1344-4603-7774",
+  "norad_cat_id": 7530,
+  "norad_follow_id": null,
+  "name": "OSCAR 7",
+  "names": "AO-7, AMSAT OSCAR 7",
+  "image": "satellites/AMSAT-OSCAR_7.jpg",
+  "status": "in orbit",
+  "decayed": null,
+  "launched": "1974-11-15T00:00:00Z",
+  "deployed": null,
+  "website": "https://www.amsat.org/two-way-satellites/ao-7/",
+  "operator": "None",
+  "countries": "US",
+  "telemetries": [],
+  "updated": "2022-11-29T12:13:05.281288Z",
+  "citation": "https://www.amsat.org/two-way-satellites/ao-7/",
+  "is_frequency_violator": false,
+  "associated_satellites": [],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ },
+ {
+  "sat_id": "ZDPY-4221-9426-0630-5344",
+  "norad_cat_id": 20442,
+  "norad_follow_id": null,
+  "name": "LUSAT",
+  "names": "LO-19",
+  "image": "satellites/LUSAT-1.gif",
+  "status": "in orbit",
+  "decayed": null,
+  "launched": "1990-01-22T00:00:00Z",
+  "deployed": null,
+  "website": "",
+  "operator": "None",
+  "countries": "AR",
+  "telemetries": [],
+  "updated": "2022-08-01T16:51:57.022674Z",
+  "citation": "CITATION NEEDED - https://xkcd.com/285/",
+  "is_frequency_violator": false,
+  "associated_satellites": [],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ },
+ {
+  "sat_id": "XSKZ-5603-1870-9019-3066",
+  "norad_cat_id": 25544,
+  "norad_follow_id": null,
+  "name": "ISS",
+  "names": "ZARYA, RS0ISS, NA1SS",
+  "image": "satellites/ISS.jpg",
+  "status": "in orbit",
+  "decayed": null,
+  "launched": "1998-11-20T00:00:00Z",
+  "deployed": null,
+  "website": "https://www.nasa.gov/mission_pages/station/main/index.html",
+  "operator": "None",
+  "countries": "RU,US",
+  "telemetries": [
+   {
+    "decoder": "iss"
+   }
+  ],
+  "updated": "2025-08-01T05:17:04.759872Z",
+  "citation": "dl7ndr",
+  "is_frequency_violator": false,
+  "associated_satellites": [],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ },
+ {
+  "sat_id": "IRES-5964-9687-1982-0089",
+  "norad_cat_id": 27607,
+  "norad_follow_id": null,
+  "name": "SAUDISAT 1C",
+  "names": "SO-50",
+  "image": "satellites/saudisat-so-50.jpg",
+  "status": "in orbit",
+  "decayed": null,
+  "launched": "2002-12-20T00:00:00Z",
+  "deployed": null,
+  "website": "",
+  "operator": "None",
+  "countries": "SA",
+  "telemetries": [],
+  "updated": "2022-08-01T16:54:58.241438Z",
+  "citation": "CITATION NEEDED - https://xkcd.com/285/",
+  "is_frequency_violator": false,
+  "associated_satellites": [],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ },
+ {
+  "sat_id": "AHVS-7983-8710-8819-8034",
+  "norad_cat_id": 40908,
+  "norad_follow_id": null,
+  "name": "LILACSAT 2",
+  "names": "CAS-3H XW-2H",
+  "image": "satellites/LILACSAT-2.jpg",
+  "status": "in orbit",
+  "decayed": null,
+  "launched": "2015-09-20T00:00:00Z",
+  "deployed": null,
+  "website": "http://lilacsat.hit.edu.cn/wp/?page_id=257",
+  "operator": "None",
+  "countries": "CN",
+  "telemetries": [],
+  "updated": "2022-05-30T10:58:26.876032Z",
+  "citation": "CITATION NEEDED - https://xkcd.com/285/",
+  "is_frequency_violator": false,
+  "associated_satellites": [],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ },
+ {
+  "sat_id": "PMAW-9203-2442-8666-3249",
+  "norad_cat_id": 43017,
+  "norad_follow_id": null,
+  "name": "FOX-1B",
+  "names": "AO-91, RADFXSAT",
+  "image": "satellites/RadFxSat_Flight-300x300.jpg",
+  "status": "in orbit",
+  "decayed": null,
+  "launched": "2017-11-18T00:00:00Z",
+  "deployed": null,
+  "website": "https://www.amsat.org/two-way-satellites/ao-91/",
+  "operator": "None",
+  "countries": "US",
+  "telemetries": [
+   {
+    "decoder": "fox"
+   }
+  ],
+  "updated": "2026-06-26T07:30:13.128226Z",
+  "citation": "https://www.amsat.org/two-way-satellites/ao-91/",
+  "is_frequency_violator": false,
+  "associated_satellites": [],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ },
+ {
+  "sat_id": "FVKF-5969-0532-6737-5899",
+  "norad_cat_id": 43137,
+  "norad_follow_id": null,
+  "name": "FOX-1D",
+  "names": "AO-92",
+  "image": "satellites/Fox-1Ds-819x1024.jpg",
+  "status": "re-entered",
+  "decayed": "2024-02-07T00:00:00Z",
+  "launched": "2018-01-12T00:00:00Z",
+  "deployed": null,
+  "website": "https://www.amsat.org/getting-ready-for-fox-1d/",
+  "operator": "None",
+  "countries": "US",
+  "telemetries": [
+   {
+    "decoder": "fox"
+   }
+  ],
+  "updated": "2024-02-10T09:56:46.422556Z",
+  "citation": "https://www.n2yo.com/satellite/?s=43137#results",
+  "is_frequency_violator": false,
+  "associated_satellites": [],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ },
+ {
+  "sat_id": "UFYD-5782-6372-2920-6054",
+  "norad_cat_id": 44909,
+  "norad_follow_id": null,
+  "name": "DOSAAF-85",
+  "names": "RS-44",
+  "image": "satellites/dosaaf-85.jpg",
+  "status": "in orbit",
+  "decayed": null,
+  "launched": "2019-12-26T00:00:00Z",
+  "deployed": null,
+  "website": "",
+  "operator": "None",
+  "countries": "RU",
+  "telemetries": [],
+  "updated": "2022-08-01T17:59:00.602856Z",
+  "citation": "CITATION NEEDED - https://xkcd.com/285/",
+  "is_frequency_violator": true,
+  "associated_satellites": [
+   "NFQU-3521-4316-6654-7962"
+  ],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ },
+ {
+  "sat_id": "HUET-0202-9646-3392-6736",
+  "norad_cat_id": 2012,
+  "norad_follow_id": null,
+  "name": "Unknown Satellite",
+  "names": "",
+  "image": "",
+  "status": "re-entered",
+  "decayed": "1966-02-22T00:00:00Z",
+  "launched": null,
+  "deployed": null,
+  "website": "",
+  "operator": "None",
+  "countries": "",
+  "telemetries": [],
+  "updated": "2021-07-21T10:11:41.956104Z",
+  "citation": "CITATION NEEDED - https://xkcd.com/285/",
+  "is_frequency_violator": false,
+  "associated_satellites": [],
+  "reception_status": "Unknown",
+  "reception_evidence": {
+   "urls": []
+  }
+ }
+]

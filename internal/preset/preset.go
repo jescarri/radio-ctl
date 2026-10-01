@@ -59,6 +59,8 @@ type Repeater struct {
 // Satellite configures IC-910 satellite mode: uplink and downlink on the two
 // receivers, tracked together by the radio.
 type Satellite struct {
+	// UplinkHz 0 makes a receive-only setup (a beacon): only the downlink
+	// receiver is tuned and satellite mode is left as it is.
 	UplinkHz     uint64  `json:"uplink_hz"`
 	UplinkMode   string  `json:"uplink_mode"`
 	DownlinkHz   uint64  `json:"downlink_hz"`
@@ -171,6 +173,19 @@ func (p *Preset) Validate() error {
 		s := p.Satellite
 		if s == nil {
 			return errors.New("kind satellite needs a satellite block")
+		}
+		if s.UplinkHz == 0 {
+			if !rig.InRxRange(s.DownlinkHz) {
+				return errors.New("downlink_hz must be inside the IC-910 bands")
+			}
+			if _, err := mode(s.DownlinkMode); err != nil {
+				return fmt.Errorf("downlink_mode: %w", err)
+			}
+			if s.UplinkToneHz != 0 {
+				return errors.New("a receive-only setup has no uplink tone")
+			}
+			_, err := band(s.UplinkBand, rig.VFOSub)
+			return err
 		}
 		if !rig.InRxRange(s.UplinkHz) || !rig.InRxRange(s.DownlinkHz) {
 			return errors.New("uplink_hz and downlink_hz must be inside the IC-910 bands")
@@ -319,8 +334,17 @@ func applySatellite(s *rig.Session, c *Satellite, step stepFn) error {
 	if up == rig.VFOMain {
 		down = rig.VFOSub
 	}
-	upMode, _ := mode(c.UplinkMode)
 	downMode, _ := mode(c.DownlinkMode)
+	if c.UplinkHz == 0 { // receive only: just the downlink receiver
+		if err := step("receive band "+down.String(), s.SetVFO(down)); err != nil {
+			return err
+		}
+		if err := step(fmt.Sprintf("receive %.4f MHz", float64(c.DownlinkHz)/1e6), s.SetFreq(rig.VFOCurr, c.DownlinkHz)); err != nil {
+			return err
+		}
+		return step("receive mode "+rig.ModeName(downMode), s.SetMode(rig.VFOCurr, downMode, rig.PassbandNormal))
+	}
+	upMode, _ := mode(c.UplinkMode)
 	if err := step("satellite mode on", s.SetFunc(rig.VFOCurr, "SATMODE", true)); err != nil {
 		return err
 	}

@@ -22,7 +22,9 @@ import (
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/preset"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/satdb"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/store"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/tracker"
 )
 
 // Options describe the daemon for /api/v1/info.
@@ -33,12 +35,21 @@ type Options struct {
 	ReadOnly bool
 	// UI, when set, is served at "/" (the embedded web console).
 	UI http.Handler
+	// Sats is the satellite catalog / orbital element service; nil gets an
+	// offline one over the store.
+	Sats *satdb.Service
+	// Tracker is the Doppler tracker; nil gets one (simulating when
+	// ReadOnly) whose loop is not running — only explicit calls update it.
+	Tracker *tracker.Tracker
 }
 
 // Server is the HTTP + WebSocket surface.
 type Server struct {
 	rig     *rig.Rig
 	store   *store.Store
+	sats    *satdb.Service
+	tracker *tracker.Tracker
+	passes  *passCache
 	presets preset.Source
 	opts    Options
 	log     *slog.Logger
@@ -61,9 +72,21 @@ func New(r *rig.Rig, st *store.Store, opts Options, log *slog.Logger) *Server {
 			panic(err)
 		}
 	}
-	s := &Server{rig: r, store: st, presets: st.Presets(), opts: opts, log: log, mux: http.NewServeMux()}
+	s := &Server{rig: r, store: st, presets: st.Presets(), opts: opts, log: log, mux: http.NewServeMux(),
+		sats: opts.Sats, tracker: opts.Tracker, passes: newPassCache()}
+	if s.sats == nil {
+		var err error
+		if s.sats, err = satdb.New(st, satdb.Config{Offline: true}, log); err != nil {
+			panic(err)
+		}
+	}
+	if s.tracker == nil {
+		s.tracker = tracker.New(tracker.Options{Rig: r, Store: st, Orbits: s.sats, Simulate: opts.ReadOnly, Log: log})
+	}
 	s.hub = newHub(s, log)
 	r.Bus().Subscribe(s.hub.publish)
+	s.sats.OnChange(func(what string) { s.changed(what, "synced", 0) })
+	s.tracker.SetOnUpdate(func(st tracker.Status) { s.hub.broadcast("tracking", st) })
 	s.routes()
 	return s
 }
@@ -117,6 +140,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/presets/{name}/apply", s.applyPreset)
 	m.HandleFunc("POST /api/v1/civ", s.postCIV)
 	s.catalogRoutes()
+	s.satRoutes()
 	m.HandleFunc("GET /ws", s.hub.serveWS)
 	if s.opts.UI != nil {
 		m.Handle("GET /", s.opts.UI)

@@ -94,6 +94,7 @@ func (s *Server) createSatellite(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &sat) {
 		return
 	}
+	sat.Source = store.SourceManual // SatNOGS entries come in through /catalog/{norad}/add
 	sat, err := s.store.CreateSatellite(sat)
 	if err != nil {
 		storeErr(w, err)
@@ -121,11 +122,29 @@ func (s *Server) updateSatellite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var sat store.Satellite
-	if !decode(w, r, &sat) {
+	var body struct {
+		store.Satellite
+		Favorite *bool `json:"favorite"` // omitted: unchanged
+	}
+	if !decode(w, r, &body) {
 		return
 	}
-	sat, err := s.store.UpdateSatellite(id, sat)
+	old, err := s.store.Satellite(id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	sat := body.Satellite
+	sat.Favorite = old.Favorite
+	if body.Favorite != nil {
+		sat.Favorite = *body.Favorite
+	}
+	// A hand edit takes a SatNOGS entry out of automatic updates.
+	sat.Source = old.Source
+	if old.Source == store.SourceSatnogs {
+		sat.Source = store.SourceEdited
+	}
+	sat, err = s.store.UpdateSatellite(id, sat)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -161,6 +180,9 @@ func (s *Server) addTransponder(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	if err := s.store.MarkEdited(id); err == nil && sat.Source == store.SourceSatnogs {
+		sat.Source = store.SourceEdited
+	}
 	s.changed("satellite", "updated", id)
 	writeJSON(w, http.StatusCreated, sat)
 }
@@ -183,6 +205,9 @@ func (s *Server) updateTransponder(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	if err := s.store.MarkEdited(id); err == nil && sat.Source == store.SourceSatnogs {
+		sat.Source = store.SourceEdited
+	}
 	s.changed("satellite", "updated", id)
 	writeJSON(w, 200, sat)
 }
@@ -200,6 +225,9 @@ func (s *Server) deleteTransponder(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		storeErr(w, err)
 		return
+	}
+	if err := s.store.MarkEdited(id); err == nil && sat.Source == store.SourceSatnogs {
+		sat.Source = store.SourceEdited
 	}
 	s.changed("satellite", "updated", id)
 	writeJSON(w, 200, sat)
@@ -541,8 +569,10 @@ func (s *Server) tuneTransponder(w http.ResponseWriter, r *http.Request) {
 		if err := sess.SetFreq(downBand, down); err != nil {
 			return nil, err
 		}
-		if err := sess.SetFreq(upBand, up); err != nil {
-			return nil, err
+		if up != 0 { // a beacon has no uplink
+			if err := sess.SetFreq(upBand, up); err != nil {
+				return nil, err
+			}
 		}
 		return map[string]any{"uplink_hz": up, "downlink_hz": down, "uplink_band": upBand.String(), "downlink_band": downBand.String()}, nil
 	})

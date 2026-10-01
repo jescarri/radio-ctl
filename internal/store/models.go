@@ -14,17 +14,44 @@ const (
 	TypeFM              = "fm"               // single uplink/downlink channel
 	TypeLinear          = "linear"           // passband, uplink moves with downlink
 	TypeLinearInverting = "linear_inverting" // passband, uplink moves against downlink
+	TypeBeacon          = "beacon"           // receive only: one downlink (beacon, telemetry), no uplink
 )
+
+// Single reports whether the transponder has one downlink frequency (FM or a
+// beacon) rather than a passband.
+func (t *Transponder) Single() bool { return t.Type == TypeFM || t.Type == TypeBeacon }
+
+// ReceiveOnly reports whether the transponder has no uplink.
+func (t *Transponder) ReceiveOnly() bool { return t.Type == TypeBeacon }
 
 // Satellite is one catalog entry with its transponders.
 type Satellite struct {
-	ID           int64         `json:"id" yaml:"-"`
-	Name         string        `json:"name" yaml:"name"`
-	NoradID      int           `json:"norad_id,omitempty" yaml:"norad_id,omitempty"`
-	Status       string        `json:"status" yaml:"status,omitempty"` // active, inactive, unknown
-	Notes        string        `json:"notes,omitempty" yaml:"notes,omitempty"`
+	ID       int64  `json:"id" yaml:"-"`
+	Name     string `json:"name" yaml:"name"`
+	NoradID  int    `json:"norad_id,omitempty" yaml:"norad_id,omitempty"`
+	Status   string `json:"status" yaml:"status,omitempty"` // active, inactive, unknown
+	Notes    string `json:"notes,omitempty" yaml:"notes,omitempty"`
+	Favorite bool   `json:"favorite,omitempty" yaml:"favorite,omitempty"`
+	// Source is where the entry came from: "manual" (created by hand),
+	// "satnogs" (added from the SatNOGS catalog; catalog syncs keep it up to
+	// date) or "edited" (from SatNOGS, then changed by hand; syncs leave it
+	// alone).
+	Source       string        `json:"source,omitempty" yaml:"source,omitempty"`
 	Transponders []Transponder `json:"transponders" yaml:"transponders"`
 }
+
+// Tone sources (Transponder.ToneSource).
+const (
+	ToneFromSatnogs = "satnogs"
+	ToneManual      = "manual"
+)
+
+// Satellite sources.
+const (
+	SourceManual  = "manual"
+	SourceSatnogs = "satnogs"
+	SourceEdited  = "edited"
+)
 
 // Transponder is one uplink/downlink pair. For FM the low and high edges are
 // equal (high may be omitted).
@@ -39,10 +66,17 @@ type Transponder struct {
 	UplinkMode     string  `json:"uplink_mode" yaml:"uplink_mode"`
 	DownlinkMode   string  `json:"downlink_mode" yaml:"downlink_mode"`
 	ToneHz         float64 `json:"tone_hz,omitempty" yaml:"tone_hz,omitempty"`
+	// ToneSource says where ToneHz comes from: "satnogs" (read from the
+	// SatNOGS transmitter description — with ToneHz 0 it means SatNOGS states
+	// that no tone is needed), "manual" (entered by hand), or "" (unknown:
+	// no tone recorded).
+	ToneSource string `json:"tone_source,omitempty" yaml:"tone_source,omitempty"`
 	// UplinkBand is the IC-910 receiver that transmits in satellite mode:
 	// "Sub" (default) or "Main".
 	UplinkBand string `json:"uplink_band,omitempty" yaml:"uplink_band,omitempty"`
 	Notes      string `json:"notes,omitempty" yaml:"notes,omitempty"`
+	// SatnogsUUID links the transponder to its SatNOGS DB transmitter.
+	SatnogsUUID string `json:"satnogs_uuid,omitempty" yaml:"satnogs_uuid,omitempty"`
 }
 
 // Repeater is one FM repeater.
@@ -88,7 +122,7 @@ func validName(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c == '-' || c == '_' || c == '.' || c == ' ' || c == '(' || c == ')' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+		if !(strings.ContainsRune("-_. ()+,&", c) || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
 			return false
 		}
 	}
@@ -120,7 +154,7 @@ func bandOf(hz uint64) uint64 { return hz / 100_000_000 }
 // Normalize fills defaults and validates.
 func (s *Satellite) Normalize() error {
 	if !validName(s.Name) {
-		return invalid("satellite name must be 1-64 characters of letters, digits, space, - _ . ( )")
+		return invalid("satellite name must be 1-64 characters of letters, digits, space, - _ . ( ) + , &")
 	}
 	switch s.Status {
 	case "":
@@ -131,6 +165,13 @@ func (s *Satellite) Normalize() error {
 	}
 	if s.NoradID < 0 {
 		return invalid("norad_id must be positive")
+	}
+	switch s.Source {
+	case "":
+		s.Source = SourceManual
+	case SourceManual, SourceSatnogs, SourceEdited:
+	default:
+		return invalid("source must be manual, satnogs or edited")
 	}
 	seen := map[string]bool{}
 	for i := range s.Transponders {
@@ -149,14 +190,17 @@ func (s *Satellite) Normalize() error {
 // Normalize fills defaults and validates a transponder.
 func (t *Transponder) Normalize() error {
 	if !validName(t.Name) {
-		return invalid("name must be 1-64 characters of letters, digits, space, - _ . ( )")
+		return invalid("name must be 1-64 characters of letters, digits, space, - _ . ( ) + , &")
 	}
 	switch t.Type {
 	case "":
 		t.Type = TypeFM
-	case TypeFM, TypeLinear, TypeLinearInverting:
+	case TypeFM, TypeLinear, TypeLinearInverting, TypeBeacon:
 	default:
-		return invalid("type must be fm, linear or linear_inverting")
+		return invalid("type must be fm, linear, linear_inverting or beacon")
+	}
+	if t.Type == TypeBeacon {
+		return t.normalizeBeacon()
 	}
 	if t.UplinkHighHz == 0 {
 		t.UplinkHighHz = t.UplinkLowHz
@@ -197,6 +241,49 @@ func (t *Transponder) Normalize() error {
 	if t.ToneHz != 0 && !validTone(t.ToneHz) {
 		return invalid("%.1f Hz is not a standard CTCSS tone", t.ToneHz)
 	}
+	switch {
+	case t.ToneSource != "" && t.ToneSource != ToneFromSatnogs && t.ToneSource != ToneManual:
+		return invalid("tone_source must be satnogs or manual")
+	case t.ToneHz != 0 && t.ToneSource == "":
+		t.ToneSource = ToneManual
+	case t.ToneHz == 0 && t.ToneSource == ToneManual:
+		t.ToneSource = "" // "no tone" by hand is simply no tone
+	}
+	if t.UplinkBand == "" {
+		t.UplinkBand = "Sub"
+	}
+	if !validBand(t.UplinkBand) {
+		return invalid("uplink_band must be Main or Sub")
+	}
+	return nil
+}
+
+// normalizeBeacon validates a receive-only channel: one downlink, no uplink,
+// no tone.
+func (t *Transponder) normalizeBeacon() error {
+	if t.UplinkLowHz != 0 || t.UplinkHighHz != 0 {
+		return invalid("a beacon is receive only: leave the uplink empty")
+	}
+	if t.DownlinkHighHz == 0 {
+		t.DownlinkHighHz = t.DownlinkLowHz
+	}
+	if t.DownlinkHighHz != t.DownlinkLowHz {
+		return invalid("a beacon has a single downlink frequency")
+	}
+	if !rig.InRxRange(t.DownlinkLowHz) {
+		return invalid("%d Hz is outside the IC-910 bands (144-148, 430-450, 1240-1300 MHz)", t.DownlinkLowHz)
+	}
+	if t.DownlinkMode == "" {
+		t.DownlinkMode = "CW"
+	}
+	t.DownlinkMode = strings.ToUpper(t.DownlinkMode)
+	if !validMode(t.DownlinkMode) {
+		return invalid("modes must be USB, LSB, CW or FM")
+	}
+	if t.ToneHz != 0 {
+		return invalid("a beacon has no uplink, so no CTCSS tone")
+	}
+	t.UplinkMode, t.ToneSource = "", ""
 	if t.UplinkBand == "" {
 		t.UplinkBand = "Sub"
 	}
@@ -210,7 +297,7 @@ func (t *Transponder) Normalize() error {
 // transponder. hz is clamped to the passband; 0 selects its centre. For
 // inverting transponders the uplink moves the opposite way.
 func (t *Transponder) Tune(hz uint64) (uplink, downlink uint64) {
-	if t.Type == TypeFM {
+	if t.Single() {
 		return t.UplinkLowHz, t.DownlinkLowHz
 	}
 	if hz == 0 {
@@ -229,7 +316,7 @@ func (t *Transponder) Tune(hz uint64) (uplink, downlink uint64) {
 // Normalize fills defaults and validates a repeater.
 func (r *Repeater) Normalize() error {
 	if !validName(r.Name) {
-		return invalid("repeater name must be 1-64 characters of letters, digits, space, - _ . ( )")
+		return invalid("repeater name must be 1-64 characters of letters, digits, space, - _ . ( ) + , &")
 	}
 	if !rig.InRxRange(r.OutputHz) {
 		return invalid("output_hz %d is outside the IC-910 bands", r.OutputHz)
@@ -271,7 +358,7 @@ func (r *Repeater) Normalize() error {
 // Normalize fills defaults and validates a simplex channel.
 func (s *Simplex) Normalize() error {
 	if !validName(s.Name) {
-		return invalid("name must be 1-64 characters of letters, digits, space, - _ . ( )")
+		return invalid("name must be 1-64 characters of letters, digits, space, - _ . ( ) + , &")
 	}
 	if !rig.InRxRange(s.FreqHz) {
 		return invalid("freq_hz %d is outside the IC-910 bands", s.FreqHz)

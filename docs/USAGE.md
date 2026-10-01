@@ -1,6 +1,6 @@
 # radio-ctl usage
 
-[Run](#running-the-daemon) · [Web console](#web-console) · [Clients](#connecting-clients) · [Presets](#presets-repeaters-and-satellites) ·
+[Run](#running-the-daemon) · [Web console](#web-console) · [Satellite tracking](#satellite-tracking) · [Clients](#connecting-clients) · [Presets](#presets-repeaters-and-satellites) ·
 [REST API](#rest-api) · [WebSocket](#websocket) · [CLI tools](#cli-tools) · [Safety](#safety) ·
 [Troubleshooting](#troubleshooting)
 
@@ -31,6 +31,8 @@ like Hamlib does, reads everything else it can, and prints `radio online`.
 | `--db FILE` | `~/.config/radio-ctl/radio-ctl.db` | SQLite database: satellites, repeaters, simplex channels, settings |
 | `--presets FILE` | `~/.config/radio-ctl/presets.json` | legacy presets, imported once when the database is first created |
 | `--meter-poll D` | 1s | S-meter/squelch polling for the event stream (0 disables) |
+| `--sat-sync` | on | keep the SatNOGS catalog (weekly) and CelesTrak orbital elements (12 h) up to date; `--sat-sync=false` never touches the network |
+| `--satnogs-url`, `--celestrak-url` | db.satnogs.org, celestrak.org | data sources (mirrors, tests) |
 | `--civ-trace` | off | log every CI-V frame |
 | `--log-level` | info | debug / info / warn / error |
 
@@ -54,11 +56,20 @@ including tuning on the radio's front panel or from Gpredict/WSJT-X.
     `output_mhz` or `output_hz`, `shift` (`+`/`-`/`none`), `offset_khz` or `offset_hz`,
     `tone_hz`, `tone_mode` (`none`/`tone`/`tsql`), `callsign`, `location`, `notes`.
   - A missing shift or offset comes from the band plan.
-- **Satellites**: add, edit or delete satellites and their transponders.
-  - *Set up* puts the radio in satellite mode with both frequencies, modes and the tone.
-  - The passband tuner moves the downlink through a linear transponder, and the uplink
-    follows it (inverting or not).
-  - Doppler tracking is not built in yet; use Gpredict for it.
+- **Satellites**: *My satellites* — add, edit or delete satellites and their
+  transponders, star favourites, see or paste orbital elements (TLE).
+  - *Set up radio* puts the radio in satellite mode with the nominal frequencies, modes
+    and tone; *Track* opens the Tracking page on that transponder.
+  - *SatNOGS catalog* — every amateur satellite and transmitter from SatNOGS DB, with
+    filters and the **IC-910** quick filter; *+ Add* copies a satellite into my
+    satellites (see [Satellite tracking](#satellite-tracking)).
+- **Tracking**: world map (satellites, the selected one's footprint and ground track,
+  your station, day/night), the *antenna* display — live azimuth and elevation counters
+  with compass needle, elevation gauge and rising/setting trend, updated every second
+  from the tracker (below the horizon: where and when the satellite rises) — the sky
+  plot of the pass, the radio's downlink and uplink as the
+  IC-910 display shows them — Doppler corrected — with azimuth, elevation, range and the
+  AOS/LOS countdown, the passband tuner, *Track*/*Stop*, and the upcoming passes.
 - **Settings**: theme, daemon information, simplex channels and YAML
   export/import (merge or replace).
 
@@ -91,12 +102,105 @@ Playwright starts its own fake-rig daemon on ports 18080/14532 with a throwaway
 database, so it never uses the radio. The built `web/dist` is checked in, so building
 the Go code does not need Node.js.
 
+## Satellite tracking
+
+Everything runs in the daemon, so tracking continues with the browser closed.
+
+**Data.** Two external sources are mirrored into the database, so prediction and
+tracking keep working offline:
+
+- [SatNOGS DB](https://db.satnogs.org) (CC BY-SA 4.0): satellites and every
+  transmitter, transceiver and transponder, with frequencies, modes, inversion, drift and
+  status. Synced weekly.
+- [CelesTrak](https://celestrak.org) GP data: the `amateur` group's two-line element
+  sets. Synced every 12 hours. Satellites of yours outside that group are fetched by
+  NORAD number, and adding one from the catalog fetches its elements at once.
+
+*⟳ Sync TLEs* (on the Tracking page, the SatNOGS catalog and each satellite's orbital
+elements line; `POST /api/v1/catalog/sync?what=tle`) fetches the latest orbital elements
+now and shows how old the current ones are; *⟳ Sync all* (Satellites → SatNOGS catalog;
+`POST /api/v1/catalog/sync`) refreshes the catalog too. Without network access (`--sat-sync=false`, field use) paste element sets by hand
+(*Paste TLE*); YAML exports include them.
+
+**The IC-910 filter** keeps satellites with an alive transmitter whose uplink and
+downlink are both on 2 m / 70 cm / 23 cm, on different bands (the radio has one receiver
+per band). *+ receive only* adds satellites the radio can only listen to.
+
+**Adding from the catalog** converts each workable, active SatNOGS transmitter to a
+transponder: linear transponders become `linear` or `linear_inverting`; FM
+transceivers become `fm`; data modes run over FM (AFSK/FSK/GMSK) or USB (BPSK).
+Channels the IC-910 can only listen to — CW beacons, telemetry, same-band digipeaters —
+become receive-only `beacon` channels after them (CW beacons first, data last), each on
+the receiver that already covers its band in the duplex setup, so switching needs no
+band swap. A listen-only channel on a frequency and mode already listed is dropped (the
+ISS's 145.800 FM appears once). Satellites with only such channels can be added too
+(*+ Add (listen)*).
+
+SatNOGS-sourced satellites are re-derived from the stored catalog at every start-up
+(offline) and after every catalog sync, so they always carry every channel. The starter
+satellites (ISS, SO-50, RS-44, AO-7) follow SatNOGS too; in databases created before
+that, starter entries you never edited are adopted automatically. A satellite you
+entered or edited by hand is left alone — the Tracking page shows *SatNOGS lists N more
+channels* with an *Import* button (or use *Update* in the catalog); importing keeps its
+name, favourite and the tones you set.
+SatNOGS's recorded downlink drift is applied (SO-50: 436.795 → 436.793 MHz).
+
+**CTCSS tones.** SatNOGS has no tone field, so the tone is read from the transmitter's
+description ("CTCSS 67.0 Hz", "(PL 88.5Hz)", "67.0 PL"); "no CTCSS" is recorded as *no
+tone needed*. Many descriptions say nothing (PO-101's is just "FM VOICE"), so every
+transponder records where its tone came from (`tone_source`: `satnogs`, `manual`, or
+absent = unknown). The Tracking page shows the uplink tone in its own panel — the tone,
+its source (with the SatNOGS text), a warning for FM satellites whose tone is unknown, a
+selector to set it, and, while tracking, whether the radio's uplink band really has it.
+Setting a tone by hand marks the satellite *edited*, so syncs keep your value. Such
+satellites are marked *SatNOGS* and follow later catalog syncs; once you edit one it
+becomes *SatNOGS · edited* and syncs leave it alone. *Update* re-imports it.
+
+**Station.** Tracking → ⌂ sets your location: *Use my location* (the browser's
+location service — browsers only offer it to https:// pages and http://localhost, so
+open the console via localhost on the daemon's machine), a Maidenhead grid square, typed
+coordinates, or *Pick on the map*. The minimum elevation hides low passes.
+
+**Passes** are predicted with SGP4 (github.com/akhenakh/sgp4), checked against the
+official Vallado implementation to within 1 m (reference vectors), 0.02° in look angles,
+2 m/s in range rate and 2 s in AOS/LOS. Deep-space orbits (period ≥ 225 min, e.g.
+QO-100) need SDP4 and are not predicted.
+
+**Channels.** The Tracking page shows every channel of the selected satellite as a card
+— SSB linear transponders, FM, beacons, telemetry — with its frequencies, modes and
+whether it transmits. Click a card or press its number (1–9; arrow keys move between
+cards) to switch; while tracking, the radio is re-set up for the new channel at once.
+A beacon is receive only: just the downlink receiver is tuned and Doppler-corrected,
+satellite mode and the other receiver are left alone, and nothing is ever transmitted.
+
+**Tracking** (*▶ Track*, or `POST /api/v1/tracking`):
+
+1. The radio is set up once: satellite mode, uplink/downlink modes, the uplink tone.
+2. Every second the downlink receiver and the uplink are set to the Doppler-corrected
+   frequencies. A frequency is only sent when it moved by 10 Hz (SSB/CW) or 100 Hz
+   (FM), keeping the CI-V bus quiet.
+3. Below the horizon the radio waits on the AOS Doppler, so the first words are heard;
+   at LOS the session ends (untick *stop at LOS* to wait for the next pass).
+4. Tune the downlink on the radio, in the Radio tab, with the tracking page's tuner or
+   from another program: the tracker follows, and on a linear transponder the uplink
+   moves with it (the opposite way when inverting). On FM the downlink can be moved up
+   to ±20 kHz to compensate drift.
+5. If another program changes the *uplink*, tracking pauses instead of fighting it —
+   don't run Gpredict's Doppler and the built-in tracker at once. *Resume* takes the
+   radio back.
+
+The tracker only changes frequencies (and applies the setup in step 1) through the rig
+layer and its transmit interlocks: **it never keys the transmitter.** With
+`--read-only` it runs as a simulation: everything is computed and shown, nothing is
+sent.
+
 ## Connecting clients
 
 Anything that speaks to `rigctld` works; select **Hamlib NET rigctl (model 2)** with
 address `host:4532`.
 
-- **Gpredict** (satellites): Radios → add, host `localhost`, port `4532`, type
+- **Gpredict** (satellites; or use the built-in [tracker](#satellite-tracking), not
+  both at once): Radios → add, host `localhost`, port `4532`, type
   *Duplex TRX*, VFO Up **Sub**, VFO Down **Main**. Gpredict's split request turns the
   IC-910's satellite mode on, after which Main/Sub address the two receivers (see
   [COMMANDS.md](COMMANDS.md)). Apply a satellite preset first to set modes and tones.
@@ -198,6 +302,19 @@ omitted = current VFO. Main/Sub always mean the two receivers.
 | `GET /api/v1/repeaters/suggest?output_hz=` | | band-plan shift/offset for quick entry |
 | `GET/POST /api/v1/simplex`, `GET/PUT/DELETE /api/v1/simplex/{id}`, `POST …/{id}/apply` | simplex channel | simplex channels |
 | `GET/PUT /api/v1/settings` | JSON object (`null` deletes a key) | UI settings |
+| `PUT /api/v1/satellites/{id}/favorite` | `{"favorite":true}` | star a satellite |
+| `GET/PUT /api/v1/station` | `{"lat","lon","alt_m","min_el"}` or `{"grid":"EK09kk"}` | station location (409 `ENOSTATION` when unset) |
+| `GET /api/v1/catalog` | `?q= ic910=1 rx=1 alive=1 status= type= mode=fm\|ssb\|cw\|data band=2m has_tle=1 mine=1 limit= offset=` | SatNOGS catalog, filtered |
+| `GET /api/v1/catalog/{norad}`, `GET /api/v1/catalog/status` | | one satellite; mirror counts and last syncs |
+| `GET /api/v1/catalog/{norad}/channels` | | the channels adding it from SatNOGS would give (preview, nothing stored) |
+| `POST /api/v1/catalog/sync` | `?what=all\|catalog\|tle` | refresh now (502 when the source fails; data kept) |
+| `POST /api/v1/catalog/{norad}/add` | `?replace=1` | copy into my satellites (409 `EEXIST` unless replace) |
+| `GET/DELETE /api/v1/tle/{norad}`, `PUT /api/v1/tle` | TLE text or `{"tle":"…"}` | orbital elements |
+| `GET /api/v1/passes` | `?hours=24 min_el= norad=1,2 favorites=1` | predicted passes of my satellites, soonest first |
+| `GET /api/v1/positions` | `?norad=` | where my satellites are now (sub-point, az/el, footprint) |
+| `GET /api/v1/orbit/{norad}` | `?t=RFC3339` | look angles, next pass, Doppler per transponder |
+| `GET /api/v1/orbit/{norad}/track` | `?pass=1` or `?from= to= step=30s` | ground track (one orbit) or the pass's sky track |
+| `GET/POST/PUT/DELETE /api/v1/tracking`, `POST /api/v1/tracking/resume` | start `{"satellite_id","transponder_id","downlink_hz","stop_at_los"}`; tune `{"downlink_hz"}` | Doppler tracker |
 | `GET /api/v1/export` | `?format=json` | YAML (or JSON) backup of everything |
 | `POST /api/v1/import` | YAML/JSON body, `?mode=merge` (default) or `replace` | restore; all-or-nothing, errors name the bad entry |
 
@@ -208,7 +325,9 @@ omitted = current VFO. Main/Sub always mean the two receivers.
 `{"type":"event","data":{…}}` for every change — from rigctld clients, the API, or the
 radio's front panel (`"source":"radio"`, needs CI-V transceive enabled in the radio's
 menu) — plus S-meter/squelch events at `--meter-poll`. Event kinds: `freq mode vfo
-level func meter squelch split repeater tone memory satellite preset ptt`.
+level func meter squelch split repeater tone memory satellite preset ptt catalog`.
+While a tracking session runs, `{"type":"tracking","data":{…}}` (the
+`GET /api/v1/tracking` body) arrives every second; the hello carries it too.
 
 Any REST call can be made over the socket:
 
@@ -235,7 +354,9 @@ only this socket.
 
 - Transmit (PTT, CW, VOX on, raw PTT/CW frames) is refused unless `--allow-transmit`;
   the refusal happens before a frame is built and again in the transport.
-- `--read-only` refuses every non-query frame in the transport.
+- `--read-only` refuses every non-query frame in the transport; the satellite tracker
+  then only simulates.
+- The satellite tracker changes frequencies only and never keys the transmitter.
 - Clearing a memory needs `?confirm=true`.
 
 ## Troubleshooting

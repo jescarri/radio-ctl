@@ -20,3 +20,15 @@ describe('tune', () => {
     expect(tune({ ...ao7, type: 'fm', uplink_high_hz: 0, downlink_high_hz: 0 }, 145_935_000)).toEqual({ uplink: 432_125_000, downlink: 145_925_000 });
   });
 });
+
+describe('doppler', () => {
+  it('matches the server (orbit.Doppler / UplinkFor)', async () => {
+    const { dopplerDown, dopplerUp } = await import('./transponder');
+    // Approaching at 7 km/s: 435 MHz is heard ~10.157 kHz high.
+    expect(dopplerDown(435e6, -7) - 435e6).toBeCloseTo(10157, -1);
+    const up = dopplerUp(145.9e6, -7);
+    expect(up).toBeLessThan(145.9e6);
+    expect(dopplerDown(up, -7)).not.toBe(0);
+    expect(up * (1 + 7 / 299_792.458)).toBeCloseTo(145.9e6, -1);
+  });
+});

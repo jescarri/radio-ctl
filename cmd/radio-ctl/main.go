@@ -30,7 +30,9 @@ import (
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/preset"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rigctld"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/satdb"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/store"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/tracker"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/transport"
 	"gitlab.identitylabs.mx/ai/radio-ctl/web"
 )
@@ -95,6 +97,9 @@ func run(args []string) int {
 		dbPath    = fs.String("db", configPath("radio-ctl.db"), "SQLite database for satellites, repeaters, simplex channels and settings")
 		presets   = fs.String("presets", configPath("presets.json"), "legacy presets JSON, imported once when the database is created")
 		meterPoll = fs.Duration("meter-poll", time.Second, "S-meter/squelch poll interval for the event stream (0 disables)")
+		satSync   = fs.Bool("sat-sync", true, "keep the SatNOGS satellite catalog and CelesTrak orbital elements up to date (network)")
+		satnogs   = fs.String("satnogs-url", "https://db.satnogs.org", "SatNOGS DB base URL")
+		celestrak = fs.String("celestrak-url", "https://celestrak.org", "CelesTrak base URL")
 		trace     = fs.Bool("civ-trace", false, "log every CI-V frame")
 		logLevel  = fs.String("log-level", "info", "debug, info, warn or error")
 		showVer   = fs.Bool("version", false, "print the version and exit")
@@ -195,9 +200,23 @@ func run(args []string) int {
 		log.Info("rigctld listening", "addr", ln.Addr().String(), "vfo_mode", *vfoMode)
 	}
 
+	sats, err := satdb.New(db, satdb.Config{SatnogsURL: *satnogs, CelestrakURL: *celestrak, Offline: !*satSync,
+		UserAgent: "radio-ctl/" + version + " (amateur satellite tracking)"}, log)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "radio-ctl: satellite catalog:", err)
+		return 1
+	}
+	go sats.Run(ctx, 5*time.Second)
+	// With --read-only the tracker computes Doppler but never sends it.
+	trk := tracker.New(tracker.Options{Rig: r, Store: db, Orbits: sats, Simulate: *readOnly, Log: log})
+	trkStop := make(chan struct{})
+	defer close(trkStop)
+	go trk.Run(trkStop)
+
 	var httpSrv *http.Server
 	if *apiAddr != "" {
-		srv := api.New(r, db, api.Options{Version: version, Device: devName, Baud: *baud, ReadOnly: *readOnly, UI: web.Handler()}, log)
+		srv := api.New(r, db, api.Options{Version: version, Device: devName, Baud: *baud, ReadOnly: *readOnly, UI: web.Handler(),
+			Sats: sats, Tracker: trk}, log)
 		httpSrv = &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 5 * time.Second}
 		ln, err := net.Listen("tcp", *apiAddr)
 		if err != nil {

@@ -102,7 +102,7 @@ test('satellite console: add, set up, tune the passband', async ({ page }) => {
   await expect(page.getByTestId('band-MAIN')).toContainText('SAT');
 
   await open(page, 'satellites');
-  await page.getByRole('button', { name: /E2E-SAT/ }).click();
+  await page.getByRole('button', { name: /^E2E-SAT/ }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('button', { name: 'Delete E2E-SAT?' }).click();
   await expect(page.getByTestId('satellite-list')).not.toContainText('E2E-SAT');

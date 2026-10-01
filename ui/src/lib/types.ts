@@ -64,7 +64,8 @@ export interface RadioEvent {
   source?: 'cat' | 'radio';
 }
 
-export type TransponderType = 'fm' | 'linear' | 'linear_inverting';
+/** beacon: receive only (beacon, telemetry) — one downlink, no uplink. */
+export type TransponderType = 'fm' | 'linear' | 'linear_inverting' | 'beacon';
 
 export interface Transponder {
   id?: number;
@@ -77,8 +78,12 @@ export interface Transponder {
   uplink_mode: string;
   downlink_mode: string;
   tone_hz?: number;
+  /** satnogs (read from the SatNOGS description; with no tone_hz: SatNOGS says
+   * none is needed), manual, or absent (unknown). */
+  tone_source?: 'satnogs' | 'manual';
   uplink_band?: BandKey;
   notes?: string;
+  satnogs_uuid?: string;
 }
 
 export interface Satellite {
@@ -87,6 +92,9 @@ export interface Satellite {
   norad_id?: number;
   status: 'active' | 'inactive' | 'unknown';
   notes?: string;
+  favorite?: boolean;
+  /** manual, satnogs (kept up to date by catalog syncs) or edited. */
+  source?: 'manual' | 'satnogs' | 'edited';
   transponders: Transponder[];
 }
 
@@ -131,4 +139,223 @@ export interface ImportResult {
   repeaters: { created: number; updated: number };
   simplex: { created: number; updated: number };
   settings: number;
+  tles?: number;
+}
+
+// --- satellite tracking ------------------------------------------------------
+
+/** The operator's QTH (store.Station). */
+export interface Station {
+  name?: string;
+  lat: number;
+  lon: number;
+  alt_m: number;
+  grid?: string;
+  min_el: number;
+  source?: 'manual' | 'grid' | 'browser' | 'map';
+}
+
+export interface CatalogTransmitter {
+  uuid: string;
+  norad_id: number;
+  description: string;
+  type: 'Transmitter' | 'Transceiver' | 'Transponder' | string;
+  alive: boolean;
+  status: string;
+  uplink_low?: number;
+  uplink_high?: number;
+  downlink_low?: number;
+  downlink_high?: number;
+  downlink_drift?: number;
+  mode?: string;
+  uplink_mode?: string;
+  invert?: boolean;
+  baud?: number;
+  service?: string;
+  ic910?: 'duplex' | 'rx' | '';
+  match: boolean;
+}
+
+/** A SatNOGS catalog satellite (satdb.Entry). */
+export interface CatalogEntry {
+  norad_id: number;
+  name: string;
+  names?: string;
+  status: string;
+  operator?: string;
+  countries?: string;
+  website?: string;
+  launched?: string;
+  updated?: string;
+  designation?: string;
+  ic910?: 'duplex' | 'rx' | '';
+  has_tle: boolean;
+  tle_epoch?: string;
+  my_id?: number;
+  transmitters: CatalogTransmitter[];
+}
+
+export interface CatalogFilter {
+  q?: string;
+  ic910?: boolean;
+  rx?: boolean;
+  alive?: boolean;
+  status?: string;
+  type?: string;
+  mode?: string;
+  band?: string;
+  has_tle?: boolean;
+  mine?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SyncStatus {
+  what: string;
+  synced_at?: string;
+  attempted?: string;
+  ok: boolean;
+  message?: string;
+  count: number;
+}
+
+export interface CatalogStatus {
+  offline: boolean;
+  catalog: SyncStatus;
+  tle: SyncStatus;
+  satellites: number;
+  transmitters: number;
+  tles: number;
+  running?: string[];
+  sources: Record<string, string>;
+}
+
+export interface TLE {
+  norad_id: number;
+  name?: string;
+  line1: string;
+  line2: string;
+  epoch: string;
+  source: string;
+  fetched_at: string;
+}
+
+/** The satellite seen from the station at one instant (orbit.Look). */
+export interface Look {
+  time: string;
+  az: number;
+  el: number;
+  range_km: number;
+  range_rate_kms: number;
+  lat: number;
+  lon: number;
+  alt_km: number;
+}
+
+export interface Pass {
+  norad_id: number;
+  name?: string;
+  aos: string;
+  tca: string;
+  los: string;
+  aos_az: number;
+  tca_az: number;
+  los_az: number;
+  max_el: number;
+  duration_s: number;
+  in_progress?: boolean;
+}
+
+export interface PassEntry extends Pass {
+  satellite_id?: number;
+  satellite: string;
+  favorite?: boolean;
+}
+
+export interface PassesResponse {
+  station: Station;
+  now: string;
+  hours: number;
+  min_el: number;
+  passes: PassEntry[];
+  unavailable: Record<string, string>;
+}
+
+export interface Position {
+  norad_id: number;
+  satellite_id?: number;
+  name: string;
+  favorite?: boolean;
+  look: Look;
+  footprint_deg: number;
+}
+
+export interface TrackResponse {
+  norad_id: number;
+  from: string;
+  to: string;
+  step_s: number;
+  points: Look[];
+  pass?: Pass;
+  has_station: boolean;
+}
+
+export interface DopplerInfo {
+  transponder_id: number;
+  transponder: string;
+  downlink_hz: number;
+  uplink_hz: number;
+  downlink_shift_hz: number;
+  uplink_shift_hz: number;
+}
+
+export interface OrbitInfo {
+  norad_id: number;
+  name: string;
+  look: Look;
+  footprint_deg: number;
+  period_min: number;
+  tle_epoch: string;
+  has_station: boolean;
+  next_pass?: Pass;
+  /** Look angles at the next AOS, while the satellite is below the horizon. */
+  aos_look?: Look;
+  satellite_id?: number;
+  satellite?: string;
+  doppler?: DopplerInfo[];
+}
+
+export type TrackingState = 'idle' | 'waiting' | 'tracking' | 'paused' | 'ended';
+
+/** The Doppler tracker (tracker.Status), pushed over /ws every second. */
+export interface TrackingStatus {
+  state: TrackingState;
+  reason?: string;
+  simulate: boolean;
+  satellite_id?: number;
+  transponder_id?: number;
+  satellite?: string;
+  transponder?: string;
+  norad_id?: number;
+  type?: TransponderType;
+  uplink_mode?: string;
+  downlink_mode?: string;
+  tone_hz?: number;
+  tone_source?: 'satnogs' | 'manual';
+  stop_at_los: boolean;
+  look?: Look;
+  pass?: Pass;
+  downlink_sat_hz?: number;
+  uplink_sat_hz?: number;
+  downlink_hz?: number;
+  uplink_hz?: number;
+  downlink_shift_hz: number;
+  uplink_shift_hz: number;
+  downlink_band?: BandKey;
+  uplink_band?: BandKey;
+  fm_offset_hz?: number;
+  updates: number;
+  last_error?: string;
+  started?: string;
+  updated?: string;
 }

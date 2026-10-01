@@ -34,6 +34,15 @@
   --lcd-dim: rgba(255, 176, 0, 0.45);
   --lcd-border: #3a2f10;
 
+  --map-sea: #0b1522;
+  --map-land: #1f2a36;
+  --map-border: #34414f;
+  --map-grid: rgba(138, 146, 156, 0.18);
+  --map-night: rgba(0, 0, 0, 0.38);
+  --map-sat: #5aa9ff;
+  --map-sel: #ffb000;
+  --map-qth: #47c26b;
+
   color-scheme: dark;
 }
 
@@ -61,6 +70,14 @@
     --lcd-ghost: rgba(28, 18, 7, 0.08);
     --lcd-dim: rgba(28, 18, 7, 0.5);
     --lcd-border: #9a5a10;
+    --map-sea: #cfe3f3;
+    --map-land: #f4f1e8;
+    --map-border: #b9b3a3;
+    --map-grid: rgba(60, 80, 100, 0.18);
+    --map-night: rgba(10, 20, 40, 0.16);
+    --map-sat: #0b63ce;
+    --map-sel: #c25e00;
+    --map-qth: #16873a;
     color-scheme: light;
   }
 }
@@ -88,6 +105,14 @@
   --lcd-ghost: rgba(28, 18, 7, 0.08);
   --lcd-dim: rgba(28, 18, 7, 0.5);
   --lcd-border: #9a5a10;
+  --map-sea: #cfe3f3;
+  --map-land: #f4f1e8;
+  --map-border: #b9b3a3;
+  --map-grid: rgba(60, 80, 100, 0.18);
+  --map-night: rgba(10, 20, 40, 0.16);
+  --map-sat: #0b63ce;
+  --map-sel: #c25e00;
+  --map-qth: #16873a;
   color-scheme: light;
 }
 

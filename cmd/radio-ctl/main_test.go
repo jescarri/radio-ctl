@@ -43,7 +43,7 @@ func startDaemon(t *testing.T, extra ...string) (rigAddr, apiAddr string, done <
 	t.Helper()
 	rigAddr, apiAddr = freePort(t), freePort(t)
 	dir := t.TempDir()
-	args := append([]string{"--fake-rig", "--rigctld-addr", rigAddr, "--api-addr", apiAddr,
+	args := append([]string{"--fake-rig", "--sat-sync=false", "--rigctld-addr", rigAddr, "--api-addr", apiAddr,
 		"--db", filepath.Join(dir, "radio-ctl.db"), "--presets", filepath.Join(dir, "presets.json"), "--meter-poll", "100ms", "--log-level", "error"}, extra...)
 	ch := make(chan int, 1)
 	go func() { ch <- run(args) }()

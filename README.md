@@ -11,7 +11,11 @@ One binary gives you:
   front panel, in dark and light themes, with keyboard frequency entry and live push of
   every change, including tuning on the radio's own front panel;
 - **repeater, satellite and simplex consoles** backed by SQLite with YAML
-  export/import; applying one sets up the radio in a single call.
+  export/import; applying one sets up the radio in a single call;
+- **satellite tracking**: the SatNOGS catalog with an IC-910 filter, CelesTrak orbital
+  elements, pass prediction for your station, and a Doppler tracker that steers the
+  radio through a pass — with a map, sky plot and the radio's frequencies live in the
+  web console.
 
 **Transmit safety:** radio-ctl never keys the transmitter unless started with
 `--allow-transmit`. PTT, CW and VOX-on are refused in the rig layer *and* again in the
@@ -77,6 +81,9 @@ Guides: **[docs/USAGE.md](docs/USAGE.md)** (flags, API, presets, clients) ·
 | `internal/api` | REST + WebSocket |
 | `internal/store` | SQLite catalog (satellites/transponders, repeaters, simplex, settings), YAML export/import |
 | `internal/preset` | Applies repeater / satellite / simplex presets to the rig |
+| `internal/orbit` | SGP4 look angles, passes, ground tracks, footprints, Doppler, grid locators |
+| `internal/satdb` | SatNOGS DB / CelesTrak mirror and sync; catalog filters; SatNOGS → IC-910 transponders |
+| `internal/tracker` | Doppler tracker: steers the downlink/uplink through a pass, follows the operator's tuning |
 | `internal/rigctlclient` | rigctld client with reliable framing (used by the CLIs) |
 | `cmd/radio-ctl` | The daemon |
 | `cmd/rigctl-golang` | rigctl-compatible CLI |
@@ -90,7 +97,7 @@ Guides: **[docs/USAGE.md](docs/USAGE.md)** (flags, API, presets, clients) ·
 ```bash
 make test        # go test -race ./...  (unit + integration, emulator only)
 make conformance # upstream Hamlib oracle tests (needs rigctld/rigctl from Hamlib installed)
-make ui-test     # web console: svelte-check + Vitest + Playwright (against a fake-rig daemon)
+make ui-test     # web console: svelte-check + Vitest + Playwright (fake-rig daemon, SatNOGS/CelesTrak fixtures)
 ```
 
 - **Unit:** CI-V codecs, frame classification, link semantics (echo, NAK frames,
@@ -105,8 +112,8 @@ make ui-test     # web console: svelte-check + Vitest + Playwright (against a fa
 
 ## Status
 
-Implements docs/PLAN.md phases 1–3, the web console and the SQLite catalog. Built-in
-Doppler tracking and API authentication are planned; use Gpredict for Doppler until then. Deliberate differences from
+Implements docs/PLAN.md phases 1–3, the web console, the SQLite catalog and satellite
+tracking (phase 5). API authentication is planned. Deliberate differences from
 upstream (e.g. not clobbering VOX delay on `set_mode`, the transmit interlock) are listed
 in [docs/COMMANDS.md](docs/COMMANDS.md#rigctld-parity-and-deliberate-deviations).
 Hardware limits found during commissioning (no CAT RIT offset, no SWR/ALC meters, no

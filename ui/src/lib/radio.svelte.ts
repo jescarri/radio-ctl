@@ -1,7 +1,7 @@
 // Live radio state for the UI: the /ws hello snapshot kept current by the
 // event stream, with reconnect and a full refresh after every (re)connect.
 import { api as defaultApi, type Api } from './api';
-import type { BandDisplay, Info, RadioEvent, RadioState } from './types';
+import type { BandDisplay, Info, RadioEvent, RadioState, TrackingStatus } from './types';
 
 export interface LogEntry {
   at: Date;
@@ -23,6 +23,10 @@ export class Radio {
   /** Incremented on every catalog change so consoles can reload. */
   catalogVersion = $state(0);
   lastError = $state<string | null>(null);
+  /** The Doppler tracker, pushed every second while a session runs. */
+  tracking = $state<TrackingStatus | null>(null);
+  /** Incremented when the station or orbital elements change. */
+  orbitVersion = $state(0);
 
   #ws: WebSocket | null = null;
   #retry: ReturnType<typeof setTimeout> | null = null;
@@ -72,10 +76,13 @@ export class Radio {
 
   receive(msg: { type: string; data?: unknown }) {
     if (msg.type === 'hello') {
-      const d = msg.data as { info: Info; state: RadioState };
+      const d = msg.data as { info: Info; state: RadioState; tracking?: TrackingStatus };
       this.info = d.info;
       this.state = d.state;
+      this.tracking = d.tracking ?? null;
       this.refresh('all');
+    } else if (msg.type === 'tracking') {
+      this.#tracked(msg.data as TrackingStatus);
     } else if (msg.type === 'event') {
       this.apply(msg.data as RadioEvent);
     }
@@ -157,11 +164,23 @@ export class Radio {
         this.refresh();
         break;
       case 'catalog':
-        this.catalogVersion++;
+        // station / tles only move orbits; satellite changes move both the
+        // lists and the set of satellites whose passes are shown.
+        if (e.name !== 'station' && e.name !== 'tles') this.catalogVersion++;
+        if (e.name !== 'repeater' && e.name !== 'simplex' && e.name !== 'settings') this.orbitVersion++;
         break;
       case 'ptt':
         s.ptt = !!e.on;
         break;
+    }
+  }
+
+  #tracked(t: TrackingStatus) {
+    const prev = this.tracking;
+    this.tracking = t;
+    if (prev && prev.state !== t.state) {
+      const what = t.satellite ? `${t.satellite} ${t.transponder ?? ''}`.trim() : 'tracking';
+      this.note(`${what}: ${t.state}${t.reason ? ` — ${t.reason}` : ''}`, t.state === 'paused' ? 'error' : undefined);
     }
   }
 

@@ -27,6 +27,14 @@ export function fakeApi(): Api & Record<string, ReturnType<typeof vi.fn>> {
     createRepeater: vi.fn().mockImplementation(async (r) => ({ ...r, id: 7 })),
     updateRepeater: ok(), repeaters: vi.fn().mockResolvedValue([]), applyRepeater: ok(),
     satellites: vi.fn().mockResolvedValue([]), settings: vi.fn().mockResolvedValue({}), putSettings: ok(),
+    catalog: vi.fn().mockResolvedValue({ total: 0, offset: 0, satellites: [] }),
+    catalogStatus: vi.fn().mockResolvedValue(null), syncCatalog: ok(), addFromCatalog: ok(),
+    station: vi.fn().mockRejectedValue(new Error('no station')), putStation: vi.fn().mockImplementation(async (s) => ({ ...s, grid: 'EK09kk' })),
+    passes: vi.fn().mockResolvedValue({ passes: [], unavailable: {} }),
+    positions: vi.fn().mockResolvedValue({ positions: [] }), orbit: ok(), track: vi.fn().mockResolvedValue({ points: [] }),
+    tracking: ok(), startTracking: ok(), stopTracking: ok(), tuneTracking: ok(), resumeTracking: ok(),
+    tle: vi.fn().mockRejectedValue(new Error('no tle')), putTLE: ok(), setFavorite: ok(), updateTransponder: ok(),
+    catalogChannels: vi.fn().mockRejectedValue(new Error('not in catalog')),
   } as unknown as Api & Record<string, ReturnType<typeof vi.fn>>;
 }
 

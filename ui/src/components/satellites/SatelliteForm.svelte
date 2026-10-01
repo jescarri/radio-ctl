@@ -26,6 +26,9 @@
     tone: string;
     upBand: 'Main' | 'Sub';
     notes: string;
+    toneSource?: 'satnogs' | 'manual';
+    origTone: string;
+    satnogs?: string;
   }
   const mhz = (hz?: number) => (hz ? String(hz / 1e6) : '');
   const hz = (m: string) => Math.round(Number(m) * 1e6) || 0;
@@ -36,10 +39,12 @@
     downHigh: t.downlink_high_hz && t.downlink_high_hz !== t.downlink_low_hz ? mhz(t.downlink_high_hz) : '',
     upMode: t.uplink_mode, downMode: t.downlink_mode, tone: t.tone_hz ? String(t.tone_hz) : '',
     upBand: t.uplink_band ?? 'Sub', notes: t.notes ?? '',
+    toneSource: t.tone_source, origTone: t.tone_hz ? String(t.tone_hz) : '', satnogs: t.satnogs_uuid,
   });
   const blank = (): Row => ({
     name: 'FM', type: 'fm', upLow: '', upHigh: '', downLow: '', downHigh: '', upMode: 'FM', downMode: 'FM',
     tone: '', upBand: 'Sub', notes: '',
+    origTone: '',
   });
 
   // Captured once on purpose: the form is remounted ({#key}) per record.
@@ -54,6 +59,14 @@
 
   function setType(r: Row, t: TransponderType) {
     r.type = t;
+    if (t === 'beacon') {
+      r.upLow = r.upHigh = r.downHigh = r.tone = '';
+      r.upMode = '';
+      if (r.downMode === 'USB' || r.downMode === 'LSB' || !r.downMode) r.downMode = 'CW';
+      if (r.name === 'FM' || r.name === 'Linear') r.name = 'Beacon';
+      return;
+    }
+    if (!r.upMode) r.upMode = 'FM';
     if (t === 'fm') {
       r.upMode = r.downMode = 'FM';
       r.upHigh = r.downHigh = '';
@@ -77,11 +90,19 @@
           uplink_mode: r.upMode, downlink_mode: r.downMode, uplink_band: r.upBand, notes: r.notes.trim(),
         };
         if (r.id) t.id = r.id;
-        if (r.type !== 'fm') {
+        if (r.type === 'linear' || r.type === 'linear_inverting') {
           t.uplink_high_hz = hz(r.upHigh);
           t.downlink_high_hz = hz(r.downHigh);
         }
-        if (r.tone) t.tone_hz = Number(r.tone);
+        if (r.type === 'beacon') {
+          t.uplink_low_hz = 0;
+          t.uplink_mode = '';
+        } else if (r.tone) {
+          t.tone_hz = Number(r.tone);
+          // A tone left as imported keeps its SatNOGS provenance.
+          t.tone_source = r.toneSource === 'satnogs' && r.tone === r.origTone ? 'satnogs' : 'manual';
+        } else if (r.toneSource === 'satnogs' && !r.origTone) t.tone_source = 'satnogs';
+        if (r.satnogs) t.satnogs_uuid = r.satnogs;
         return t;
       }),
     };
@@ -114,20 +135,31 @@
         <label class="field">Type
           <select value={r.type} onchange={(e) => setType(r, e.currentTarget.value as TransponderType)} data-testid="tp-type-{i}">
             <option value="fm">FM</option><option value="linear">linear</option><option value="linear_inverting">linear, inverting</option>
+            <option value="beacon">beacon / telemetry (receive only)</option>
           </select>
         </label>
-        <label class="field">TX on
-          <select bind:value={r.upBand} title="The IC-910 receiver that transmits in satellite mode">
-            <option>Sub</option><option>Main</option>
-          </select>
-        </label>
+        {#if r.type === 'beacon'}
+          <label class="field">Receive on
+            <select value={r.upBand === 'Main' ? 'Sub' : 'Main'} onchange={(e) => (r.upBand = e.currentTarget.value === 'Main' ? 'Sub' : 'Main')}
+              title="The IC-910 receiver that listens to this channel">
+              <option>Main</option><option>Sub</option>
+            </select>
+          </label>
+        {:else}
+          <label class="field">TX on
+            <select bind:value={r.upBand} title="The IC-910 receiver that transmits in satellite mode">
+              <option>Sub</option><option>Main</option>
+            </select>
+          </label>
+        {/if}
         {#if rows.length > 1}
           <button type="button" class="btn danger" onclick={() => rows.splice(i, 1)} aria-label="Remove transponder">✕</button>
         {/if}
       </div>
+      {#if r.type !== 'beacon'}
       <div class="row">
         <label class="field">Uplink {r.type === 'fm' ? '' : 'low '}(MHz) <input bind:value={r.upLow} required size="10" data-testid="tp-up-{i}" /></label>
-        {#if r.type !== 'fm'}<label class="field">Uplink high <input bind:value={r.upHigh} required size="10" /></label>{/if}
+        {#if r.type === 'linear' || r.type === 'linear_inverting'}<label class="field">Uplink high <input bind:value={r.upHigh} required size="10" /></label>{/if}
         <label class="field">Mode
           <select bind:value={r.upMode}><option>FM</option><option>USB</option><option>LSB</option><option>CW</option></select>
         </label>
@@ -138,9 +170,10 @@
           </select>
         </label>
       </div>
+      {/if}
       <div class="row">
-        <label class="field">Downlink {r.type === 'fm' ? '' : 'low '}(MHz) <input bind:value={r.downLow} required size="10" data-testid="tp-down-{i}" /></label>
-        {#if r.type !== 'fm'}<label class="field">Downlink high <input bind:value={r.downHigh} required size="10" /></label>{/if}
+        <label class="field">Downlink {r.type === 'fm' || r.type === 'beacon' ? '' : 'low '}(MHz) <input bind:value={r.downLow} required size="10" data-testid="tp-down-{i}" /></label>
+        {#if r.type === 'linear' || r.type === 'linear_inverting'}<label class="field">Downlink high <input bind:value={r.downHigh} required size="10" /></label>{/if}
         <label class="field">Mode
           <select bind:value={r.downMode}><option>FM</option><option>USB</option><option>LSB</option><option>CW</option></select>
         </label>

@@ -20,6 +20,7 @@ import (
 //	server -> client
 //	  {"type":"hello",    "data":{"info":{…}, "state":{…}}}   on connect
 //	  {"type":"event",    "data":{"kind":"freq", …}}           every radio change
+//	  {"type":"tracking", "data":{"state":"tracking", …}}      satellite tracker, every second while active
 //	  {"type":"response", "id":…, "status":200, "body":{…}}    reply to a request
 //	  {"type":"pong"}
 //	client -> server
@@ -74,10 +75,13 @@ func newHub(s *Server, log *slog.Logger) *hub {
 	}
 }
 
-// publish forwards a rig event to every client. Slow clients are dropped
-// rather than allowed to stall the radio's event path.
-func (h *hub) publish(ev rig.Event) {
-	b, err := json.Marshal(wsOut{Type: "event", Data: ev})
+// publish forwards a rig event to every client.
+func (h *hub) publish(ev rig.Event) { h.broadcast("event", ev) }
+
+// broadcast sends {"type":typ,"data":data} to every client. Slow clients are
+// dropped rather than allowed to stall the radio's event path.
+func (h *hub) broadcast(typ string, data any) {
+	b, err := json.Marshal(wsOut{Type: typ, Data: data})
 	if err != nil {
 		return
 	}
@@ -112,8 +116,9 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	// event after the hello — none can fall in between.
 	h.mu.Lock()
 	hello, _ := json.Marshal(wsOut{Type: "hello", Data: map[string]any{
-		"info":  h.infoMap(),
-		"state": h.srv.rig.Snapshot(),
+		"info":     h.infoMap(),
+		"state":    h.srv.rig.Snapshot(),
+		"tracking": h.srv.tracker.Status(),
 	}})
 	c.send <- hello
 	h.clients[c] = struct{}{}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -398,5 +399,114 @@ func TestTransponderIDsStableAcrossUpdates(t *testing.T) {
 	}
 	if got := mustSat(t, s, "X"); len(got.Transponders) != 1 || got.Transponders[0].ID != c || got.Transponders[0].UplinkLowHz != 145_940_000 {
 		t.Fatalf("after import %+v (c=%d)", got.Transponders, c)
+	}
+}
+
+func TestToneSource(t *testing.T) {
+	st, _, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sat, err := st.CreateSatellite(Satellite{Name: "T", NoradID: 1, Transponders: []Transponder{
+		{Name: "tone", UplinkLowHz: 145_900_000, DownlinkLowHz: 435_900_000, ToneHz: 67},
+		{Name: "unknown", UplinkLowHz: 145_910_000, DownlinkLowHz: 435_910_000},
+		{Name: "none", UplinkLowHz: 145_920_000, DownlinkLowHz: 435_920_000, ToneSource: ToneFromSatnogs},
+		{Name: "cleared", UplinkLowHz: 145_930_000, DownlinkLowHz: 435_930_000, ToneSource: ToneManual},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, tp := range sat.Transponders {
+		got[tp.Name] = tp.ToneSource
+	}
+	want := map[string]string{"tone": ToneManual, "unknown": "", "none": ToneFromSatnogs, "cleared": ""}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: tone_source %q, want %q", k, got[k], v)
+		}
+	}
+	bad := Transponder{Name: "x", UplinkLowHz: 145_900_000, DownlinkLowHz: 435_900_000, ToneSource: "guess"}
+	if err := bad.Normalize(); err == nil {
+		t.Fatal("bad tone_source accepted")
+	}
+	// The seed's hand-entered tones are marked manual.
+	if err := st.Seed(); err != nil {
+		t.Fatal(err)
+	}
+	so50, _ := st.SatelliteByName("SO-50")
+	if so50.Transponders[0].ToneSource != ToneManual {
+		t.Fatalf("seed tone source %q", so50.Transponders[0].ToneSource)
+	}
+	// MarkEdited only affects SatNOGS-sourced satellites.
+	if err := st.MarkEdited(sat.ID); err != nil {
+		t.Fatal(err)
+	}
+	if back, _ := st.Satellite(sat.ID); back.Source != SourceManual {
+		t.Fatalf("manual satellite became %q", back.Source)
+	}
+}
+
+func TestMigrationMarksExistingTonesManual(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v2.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:2] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`PRAGMA user_version = 2`,
+		`INSERT INTO satellites (id, name) VALUES (1, 'SO-50')`,
+		`INSERT INTO transponders (satellite_id, name, type, uplink_low_hz, uplink_high_hz, downlink_low_hz, downlink_high_hz,
+			uplink_mode, downlink_mode, tone_hz) VALUES (1, 'FM', 'fm', 145850000, 145850000, 436795000, 436795000, 'FM', 'FM', 67)`,
+		`INSERT INTO transponders (satellite_id, name, type, uplink_low_hz, uplink_high_hz, downlink_low_hz, downlink_high_hz,
+			uplink_mode, downlink_mode, tone_hz) VALUES (1, 'FM2', 'fm', 145860000, 145860000, 436805000, 436805000, 'FM', 'FM', 0)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	st, fresh, err := Open(path)
+	if err != nil || fresh {
+		t.Fatal(err, fresh)
+	}
+	defer st.Close()
+	sat, _ := st.Satellite(1)
+	if sat.Transponders[0].ToneSource != ToneManual || sat.Transponders[1].ToneSource != "" {
+		t.Fatalf("after migration: %+v", sat.Transponders)
+	}
+}
+
+func TestBeaconTransponder(t *testing.T) {
+	b := Transponder{Name: "Beacon", Type: TypeBeacon, DownlinkLowHz: 435_605_000}
+	if err := b.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if b.DownlinkMode != "CW" || b.UplinkMode != "" || b.DownlinkHighHz != 435_605_000 || !b.ReceiveOnly() || !b.Single() {
+		t.Fatalf("%+v", b)
+	}
+	if up, down := b.Tune(0); up != 0 || down != 435_605_000 {
+		t.Fatalf("tune %d %d", up, down)
+	}
+	for _, bad := range []Transponder{
+		{Name: "x", Type: TypeBeacon, DownlinkLowHz: 435_605_000, UplinkLowHz: 145_900_000},
+		{Name: "x", Type: TypeBeacon, DownlinkLowHz: 435_605_000, ToneHz: 67},
+		{Name: "x", Type: TypeBeacon, DownlinkLowHz: 435_605_000, DownlinkHighHz: 435_700_000},
+		{Name: "x", Type: TypeBeacon, DownlinkLowHz: 29_400_000},
+	} {
+		if err := bad.Normalize(); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	// Receive-only preset: tunes the downlink receiver, nothing else.
+	p := TransponderPreset(Satellite{Name: "RS-44", Transponders: []Transponder{b, b}}, b, 0)
+	if err := p.Validate(); err != nil || p.Satellite.UplinkHz != 0 || p.Satellite.DownlinkHz != 435_605_000 {
+		t.Fatalf("preset %+v %v", p.Satellite, err)
 	}
 }

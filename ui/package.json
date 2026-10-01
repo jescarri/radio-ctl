@@ -18,7 +18,9 @@
     "@testing-library/svelte": "^5.4.2",
     "@testing-library/user-event": "^14.6.7",
     "@tsconfig/svelte": "^5.0.8",
+    "@types/geojson": "^7946.0.16",
     "@types/node": "^22.20.4",
+    "@types/topojson-client": "^3.1.5",
     "jsdom": "^30.1.1",
     "svelte": "^5.57.1",
     "svelte-check": "^4.7.6",
@@ -27,6 +29,8 @@
     "vitest": "^5.0.2"
   },
   "dependencies": {
-    "dseg": "^0.46.0"
+    "dseg": "^0.46.0",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
   }
 }

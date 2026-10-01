@@ -5,6 +5,7 @@
   import RepeaterConsole from './components/repeaters/RepeaterConsole.svelte';
   import SatelliteConsole from './components/satellites/SatelliteConsole.svelte';
   import SettingsPanel from './components/settings/SettingsPanel.svelte';
+  import TrackingConsole from './components/tracking/TrackingConsole.svelte';
   import { radio } from './lib/radio.svelte';
   import { theme } from './lib/theme.svelte';
 
@@ -12,6 +13,7 @@
     { id: 'radio', label: 'Radio' },
     { id: 'repeaters', label: 'Repeaters' },
     { id: 'satellites', label: 'Satellites' },
+    { id: 'tracking', label: 'Tracking' },
     { id: 'settings', label: 'Settings' },
   ] as const;
   type Tab = (typeof TABS)[number]['id'];
@@ -63,6 +65,8 @@
     <RepeaterConsole {radio} />
   {:else if tab === 'satellites'}
     <SatelliteConsole {radio} />
+  {:else if tab === 'tracking'}
+    <TrackingConsole {radio} />
   {:else}
     <SettingsPanel {radio} />
   {/if}
