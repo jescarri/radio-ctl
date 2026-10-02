@@ -1,8 +1,9 @@
 <script lang="ts">
   import { formatFreq, formatMHz } from '../../lib/freq';
   import { clock, compass, shift } from '../../lib/geo';
-  import { dopplerDown, dopplerUp, downlinkRange, isBeacon, isLinear, isSingle, tune } from '../../lib/transponder';
+  import { dopplerDown, dopplerUp, downlinkRange, isBeacon, isLinear, isSimplex, isSingle, tune } from '../../lib/transponder';
   import type { Look, Pass, Transponder, TrackingStatus } from '../../lib/types';
+  import Dial from '../radio/Dial.svelte';
 
   // The radio side of tracking, drawn like the IC-910's display: downlink and
   // uplink as the radio is (or would be) set — Doppler corrected — with the
@@ -21,11 +22,15 @@
     /** Passband position (satellite frame) used while not tracking. */
     position: number;
     onposition: (hz: number) => void;
+    /** SYNC: back to the middle of the passband / nominal FM (tracker re-sends both). */
+    onsync?: () => void;
+    syncing?: boolean;
   }
-  let { tp, look, aosLook = null, pass, now, live, position, onposition }: Props = $props();
+  let { tp, look, aosLook = null, pass, now, live, position, onposition, onsync, syncing = false }: Props = $props();
 
-  const upBand = $derived(tp?.uplink_band ?? 'Sub');
-  const downBand = $derived(upBand === 'Main' ? 'Sub' : 'Main');
+  const downBand = $derived(tp?.uplink_band === 'Main' ? 'Sub' : 'Main');
+  // A simplex channel transmits on the receiver that hears it.
+  const upBand = $derived(tp && isSimplex(tp) ? downBand : (tp?.uplink_band ?? 'Sub'));
   const parked = $derived(!!look && look.el <= 0 && !!aosLook);
   const rr = $derived(parked ? aosLook!.range_rate_kms : (look?.range_rate_kms ?? 0));
 
@@ -47,7 +52,12 @@
   );
 
   const range = $derived(tp ? downlinkRange(tp) : [0, 0]);
-  const satPos = $derived(v?.downSat ?? 0);
+  // While the operator turns the dial here, steps build on the last target
+  // rather than on the tracker's (up to a second old) report.
+  let target = $state<{ hz: number; at: number } | null>(null);
+  const satPos = $derived(target && now.getTime() - target.at < 1500 ? target.hz : (v?.downSat ?? 0));
+  const steps = [10, 50, 100, 500];
+  let step = $state(10);
 
   const passClock = $derived.by(() => {
     if (!pass) return '';
@@ -59,10 +69,20 @@
     return 'pass over';
   });
 
+  function move(hz: number) {
+    target = { hz, at: Date.now() };
+    onposition(hz);
+  }
   function nudge(d: number) {
     if (!tp) return;
-    if (isLinear(tp)) onposition(Math.min(range[1], Math.max(range[0], satPos + d)));
-    else onposition(Math.min(tp.downlink_low_hz + 20_000, Math.max(tp.downlink_low_hz - 20_000, satPos + d)));
+    if (isLinear(tp)) move(Math.min(range[1], Math.max(range[0], satPos + d)));
+    else move(Math.min(tp.downlink_low_hz + 20_000, Math.max(tp.downlink_low_hz - 20_000, satPos + d)));
+  }
+  function sync() {
+    if (!tp) return;
+    target = null;
+    if (onsync && live) onsync();
+    else onposition(isSingle(tp) ? tp.downlink_low_hz : tune(tp).downlink);
   }
 </script>
 
@@ -96,6 +116,7 @@
         {#if tp.tone_hz}<span class="tag tonetag" data-testid="tone-tag">TONE {tp.tone_hz.toFixed(1)}</span>
         {:else if tp.uplink_mode === 'FM' && tp.tone_source !== 'satnogs'}<span class="tag tonetag unknown">TONE ?</span>{/if}
         {#if tp.type === 'linear_inverting'}<span class="tag">INV</span>{/if}
+        {#if isSimplex(tp)}<span class="tag" title="Half duplex on one receiver: the uplink is the duplex offset">DUP</span>{/if}
       </div>
       <div class="freq" data-testid="uplink-freq" aria-label="Uplink {formatMHz(v.up, 5)} MHz">{formatFreq(v.up)}</div>
       <div class="meta">
@@ -123,27 +144,49 @@
 {#if tp}
   <div class="tuner">
     {#if isLinear(tp)}
-      <input
-        type="range"
-        min={range[0]}
-        max={range[1]}
-        step="10"
-        value={satPos}
-        oninput={(e) => onposition(Number(e.currentTarget.value))}
-        aria-label="Position in the {tp.name} passband"
-        data-testid="track-passband"
-      />
-      <div class="scale muted small"><span>{formatMHz(range[0], 3)}</span><span>passband (satellite frame)</span><span>{formatMHz(range[1], 3)}</span></div>
+      <div class="dialrow">
+        <div class="dialbox" data-testid="track-dial">
+          <Dial label="TUNE · {step} Hz" size={112} ontune={(dir) => nudge(dir * step)} />
+          <div class="steps" role="radiogroup" aria-label="Dial step">
+            {#each steps as s (s)}
+              <button class="btn step" class:on={step === s} role="radio" aria-checked={step === s} onclick={() => (step = s)}>{s}</button>
+            {/each}
+          </div>
+        </div>
+        <div class="slidebox">
+          <input
+            type="range"
+            min={range[0]}
+            max={range[1]}
+            step="10"
+            value={satPos}
+            oninput={(e) => move(Number(e.currentTarget.value))}
+            aria-label="Position in the {tp.name} passband"
+            data-testid="track-passband"
+          />
+          <div class="scale muted small"><span>{formatMHz(range[0], 3)}</span><span>passband (satellite frame) · sat {formatMHz(satPos, 5)}</span><span>{formatMHz(range[1], 3)}</span></div>
+          {@render buttons()}
+          <p class="muted small">Turn the dial here or either dial on the radio (RX or TX): the other side follows.</p>
+        </div>
+      </div>
     {:else}
-      <p class="muted small">{isBeacon(tp) ? 'Beacon' : 'FM'}: fine-tune the downlink for satellite drift (±20 kHz).</p>
+      <p class="muted small">{isBeacon(tp) ? 'Beacon' : isSimplex(tp) ? 'Simplex (one receiver, uplink through the duplex offset)' : 'FM'}: fine-tune the downlink for satellite drift (±20 kHz).</p>
+      {@render buttons()}
     {/if}
-    <div class="nudge">
-      {#each [-1000, -100, -10, 10, 100, 1000] as d (d)}
-        <button class="btn" onclick={() => nudge(d)}>{d > 0 ? '+' : '−'}{Math.abs(d) >= 1000 ? `${Math.abs(d) / 1000} kHz` : `${Math.abs(d)} Hz`}</button>
-      {/each}
-    </div>
   </div>
 {/if}
+
+{#snippet buttons()}
+  <div class="nudge">
+    {#each [-1000, -100, -10, 10, 100, 1000] as d (d)}
+      <button class="btn" onclick={() => nudge(d)}>{d > 0 ? '+' : '−'}{Math.abs(d) >= 1000 ? `${Math.abs(d) / 1000} kHz` : `${Math.abs(d)} Hz`}</button>
+    {/each}
+    <button class="btn primary sync" onclick={sync} disabled={syncing} data-testid="track-sync"
+      title={tp && isLinear(tp) ? 'Back to the middle of the passband and re-send both frequencies' : 'Back to the nominal frequency and re-send both frequencies'}>
+      ⟲ Sync{tp && isLinear(tp) ? ' to centre' : ''}
+    </button>
+  </div>
+{/snippet}
 
 <style>
   .lcd {
@@ -264,6 +307,45 @@
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
+  }
+  .sync {
+    margin-left: auto;
+  }
+  .dialrow {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+  .dialbox {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .slidebox {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .steps {
+    display: flex;
+    gap: 2px;
+  }
+  .step {
+    font-size: 11px;
+    padding: 1px 6px;
+  }
+  .step.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  @media (max-width: 600px) {
+    .dialrow {
+      flex-direction: column;
+      align-items: stretch;
+    }
   }
   .small {
     font-size: 12px;

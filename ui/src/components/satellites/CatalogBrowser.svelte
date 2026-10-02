@@ -177,6 +177,7 @@
           </td>
           <td>
             {#if e.ic910 === 'duplex'}<span class="badge ok">duplex</span>
+            {:else if e.ic910 === 'simplex'}<span class="badge ok">simplex</span>
             {:else if e.ic910 === 'rx'}<span class="badge">listen</span>{/if}
           </td>
           <td class="small">{e.has_tle ? '✓' : '—'}</td>
@@ -188,7 +189,7 @@
             {:else}
               <button class="btn primary" onclick={() => add(e)} disabled={busy === e.norad_id || !e.ic910}
                 data-testid="add-{e.norad_id}"
-                title={e.ic910 === 'duplex' ? 'Add with its transponders and beacons' : e.ic910 === 'rx' ? 'Add to listen (beacons, telemetry)' : 'Nothing the IC-910 can receive'}>
+                title={e.ic910 === 'duplex' || e.ic910 === 'simplex' ? 'Add with its transponders and beacons' : e.ic910 === 'rx' ? 'Add to listen (beacons, telemetry)' : 'Nothing the IC-910 can receive'}>
                 {busy === e.norad_id ? '…' : e.ic910 === 'rx' ? '+ Add (listen)' : '+ Add'}
               </button>
             {/if}
@@ -208,7 +209,7 @@
                       <td class="mono">{mhz(t.uplink_low, t.uplink_high)}</td>
                       <td class="mono">{mhz(t.downlink_low, t.downlink_high)}{t.downlink_drift ? ` (drift ${t.downlink_drift} ppb)` : ''}</td>
                       <td>{t.alive && t.status === 'active' ? 'active' : t.status}</td>
-                      <td>{t.ic910 === 'duplex' ? 'duplex' : t.ic910 === 'rx' ? 'listen' : ''}</td>
+                      <td>{t.ic910 === 'duplex' || t.ic910 === 'simplex' ? t.ic910 : t.ic910 === 'rx' ? 'listen' : ''}</td>
                     </tr>
                   {/each}
                 </tbody>

@@ -123,13 +123,15 @@ now and shows how old the current ones are; *⟳ Sync all* (Satellites → SatNO
 (*Paste TLE*); YAML exports include them.
 
 **The IC-910 filter** keeps satellites with an alive transmitter whose uplink and
-downlink are both on 2 m / 70 cm / 23 cm, on different bands (the radio has one receiver
-per band). *+ receive only* adds satellites the radio can only listen to.
+downlink are both on 2 m / 70 cm / 23 cm — on different bands (`duplex`), or a single FM
+channel on one band worked half duplex (`simplex`: the ISS APRS digipeater on 145.825).
+*+ receive only* adds satellites the radio can only listen to.
 
 **Adding from the catalog** converts each workable, active SatNOGS transmitter to a
 transponder: linear transponders become `linear` or `linear_inverting`; FM
-transceivers become `fm`; data modes run over FM (AFSK/FSK/GMSK) or USB (BPSK).
-Channels the IC-910 can only listen to — CW beacons, telemetry, same-band digipeaters —
+transceivers become `fm`; same-band FM channels (APRS digipeaters, the ISS crew
+channels) become `simplex`; data modes run over FM (AFSK/FSK/GMSK) or USB (BPSK).
+Channels the IC-910 can only listen to — CW beacons, telemetry —
 become receive-only `beacon` channels after them (CW beacons first, data last), each on
 the receiver that already covers its band in the duplex setup, so switching needs no
 band swap. A listen-only channel on a frequency and mode already listed is dropped (the
@@ -172,6 +174,10 @@ whether it transmits. Click a card or press its number (1–9; arrow keys move b
 cards) to switch; while tracking, the radio is re-set up for the new channel at once.
 A beacon is receive only: just the downlink receiver is tuned and Doppler-corrected,
 satellite mode and the other receiver are left alone, and nothing is ever transmitted.
+A `simplex` channel (APRS digipeater) uses one receiver out of satellite mode: it
+receives on the Doppler-corrected downlink and transmits through the duplex offset,
+which the tracker keeps on the Doppler-corrected uplink (the shift flips at TCA). Stopping
+or switching away turns the duplex off again.
 
 **Tracking** (*▶ Track*, or `POST /api/v1/tracking`):
 
@@ -181,13 +187,20 @@ satellite mode and the other receiver are left alone, and nothing is ever transm
    (FM), keeping the CI-V bus quiet.
 3. Below the horizon the radio waits on the AOS Doppler, so the first words are heard;
    at LOS the session ends (untick *stop at LOS* to wait for the next pass).
-4. Tune the downlink on the radio, in the Radio tab, with the tracking page's tuner or
-   from another program: the tracker follows, and on a linear transponder the uplink
-   moves with it (the opposite way when inverting). On FM the downlink can be moved up
-   to ±20 kHz to compensate drift.
-5. If another program changes the *uplink*, tracking pauses instead of fighting it —
-   don't run Gpredict's Doppler and the built-in tracker at once. *Resume* takes the
-   radio back.
+4. Tune the downlink on the radio, in the Radio tab, with the tracking page's tuning
+   dial, slider or from another program: the tracker follows, and on a linear
+   transponder the uplink moves with it (the opposite way when inverting). On a linear
+   transponder turning the *uplink* (TX) dial works too: the downlink follows. Both
+   receivers are read back over CAT every second, so the front-panel dials are followed
+   whether or not CI-V transceive reports them. On FM the downlink can be moved up to
+   ±20 kHz to compensate drift. *⟲ Sync* (`POST /api/v1/tracking/sync`) puts the
+   session back in the middle of the passband (FM: on the nominal frequency), re-sends
+   both frequencies and resumes a paused session.
+5. If another program changes an FM *uplink*, tracking pauses instead of fighting it —
+   don't run Gpredict's Doppler and the built-in tracker at once. *Resume* (or *Sync*)
+   takes the radio back.
+6. Switching channel while tracking (click a card or press its number) hot-swaps it:
+   the radio is set up for the new channel at once and tracking carries on.
 
 The tracker only changes frequencies (and applies the setup in step 1) through the rig
 layer and its transmit interlocks: **it never keys the transmitter.** With
@@ -314,7 +327,7 @@ omitted = current VFO. Main/Sub always mean the two receivers.
 | `GET /api/v1/positions` | `?norad=` | where my satellites are now (sub-point, az/el, footprint) |
 | `GET /api/v1/orbit/{norad}` | `?t=RFC3339` | look angles, next pass, Doppler per transponder |
 | `GET /api/v1/orbit/{norad}/track` | `?pass=1` or `?from= to= step=30s` | ground track (one orbit) or the pass's sky track |
-| `GET/POST/PUT/DELETE /api/v1/tracking`, `POST /api/v1/tracking/resume` | start `{"satellite_id","transponder_id","downlink_hz","stop_at_los"}`; tune `{"downlink_hz"}` | Doppler tracker |
+| `GET/POST/PUT/DELETE /api/v1/tracking`, `POST /api/v1/tracking/resume`, `POST /api/v1/tracking/sync` | start `{"satellite_id","transponder_id","downlink_hz","stop_at_los"}` (while tracking: hot-swaps the channel); tune `{"downlink_hz"}`; sync re-centres the passband / nominal FM and resumes | Doppler tracker |
 | `GET /api/v1/export` | `?format=json` | YAML (or JSON) backup of everything |
 | `POST /api/v1/import` | YAML/JSON body, `?mode=merge` (default) or `replace` | restore; all-or-nothing, errors name the bad entry |
 

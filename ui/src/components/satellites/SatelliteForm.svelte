@@ -67,7 +67,7 @@
       return;
     }
     if (!r.upMode) r.upMode = 'FM';
-    if (t === 'fm') {
+    if (t === 'fm' || t === 'simplex') {
       r.upMode = r.downMode = 'FM';
       r.upHigh = r.downHigh = '';
     } else {
@@ -134,11 +134,11 @@
         <label class="field grow">Name <input bind:value={r.name} required data-testid="tp-name-{i}" /></label>
         <label class="field">Type
           <select value={r.type} onchange={(e) => setType(r, e.currentTarget.value as TransponderType)} data-testid="tp-type-{i}">
-            <option value="fm">FM</option><option value="linear">linear</option><option value="linear_inverting">linear, inverting</option>
+            <option value="fm">FM</option><option value="simplex">FM simplex, same band (APRS digipeater)</option><option value="linear">linear</option><option value="linear_inverting">linear, inverting</option>
             <option value="beacon">beacon / telemetry (receive only)</option>
           </select>
         </label>
-        {#if r.type === 'beacon'}
+        {#if r.type === 'beacon' || r.type === 'simplex'}
           <label class="field">Receive on
             <select value={r.upBand === 'Main' ? 'Sub' : 'Main'} onchange={(e) => (r.upBand = e.currentTarget.value === 'Main' ? 'Sub' : 'Main')}
               title="The IC-910 receiver that listens to this channel">
@@ -158,7 +158,7 @@
       </div>
       {#if r.type !== 'beacon'}
       <div class="row">
-        <label class="field">Uplink {r.type === 'fm' ? '' : 'low '}(MHz) <input bind:value={r.upLow} required size="10" data-testid="tp-up-{i}" /></label>
+        <label class="field">Uplink {r.type === 'fm' || r.type === 'simplex' ? '' : 'low '}(MHz) <input bind:value={r.upLow} required size="10" data-testid="tp-up-{i}" /></label>
         {#if r.type === 'linear' || r.type === 'linear_inverting'}<label class="field">Uplink high <input bind:value={r.upHigh} required size="10" /></label>{/if}
         <label class="field">Mode
           <select bind:value={r.upMode}><option>FM</option><option>USB</option><option>LSB</option><option>CW</option></select>
@@ -172,7 +172,7 @@
       </div>
       {/if}
       <div class="row">
-        <label class="field">Downlink {r.type === 'fm' || r.type === 'beacon' ? '' : 'low '}(MHz) <input bind:value={r.downLow} required size="10" data-testid="tp-down-{i}" /></label>
+        <label class="field">Downlink {r.type === 'fm' || r.type === 'beacon' || r.type === 'simplex' ? '' : 'low '}(MHz) <input bind:value={r.downLow} required size="10" data-testid="tp-down-{i}" /></label>
         {#if r.type === 'linear' || r.type === 'linear_inverting'}<label class="field">Downlink high <input bind:value={r.downHigh} required size="10" /></label>{/if}
         <label class="field">Mode
           <select bind:value={r.downMode}><option>FM</option><option>USB</option><option>LSB</option><option>CW</option></select>

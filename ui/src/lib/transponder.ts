@@ -11,9 +11,14 @@ export function isBeacon(t: Transponder): boolean {
   return t.type === 'beacon';
 }
 
-/** One downlink frequency (FM or beacon) rather than a passband. */
+/** One downlink frequency (FM, simplex or beacon) rather than a passband. */
 export function isSingle(t: Transponder): boolean {
-  return t.type === 'fm' || t.type === 'beacon';
+  return t.type === 'fm' || t.type === 'beacon' || t.type === 'simplex';
+}
+
+/** Half duplex on one receiver (APRS digipeater): uplink through the duplex offset. */
+export function isSimplex(t: Transponder): boolean {
+  return t.type === 'simplex';
 }
 
 /** Data channel (telemetry, packet): recorded in the notes on import. */
@@ -35,6 +40,10 @@ export function channelKind(t: Transponder): ChannelKind {
   if (t.type === 'linear_inverting') return { chip: 'SSB', label: 'Linear transponder, inverting', cls: 'linear', transmit: true };
   if (t.type === 'linear') return { chip: 'SSB', label: 'Linear transponder', cls: 'linear', transmit: true };
   if (t.type === 'fm') return { chip: 'FM', label: isData(t) ? 'Digipeater / data' : 'FM repeater', cls: isData(t) ? 'data' : 'fm', transmit: true };
+  if (t.type === 'simplex') {
+    const aprs = /\baprs\b/i.test(`${t.name} ${t.notes ?? ''}`);
+    return { chip: aprs ? 'APRS' : 'FM', label: aprs ? 'APRS digipeater (simplex)' : 'FM simplex (half duplex)', cls: aprs || isData(t) ? 'data' : 'fm', transmit: true };
+  }
   const what = `${t.name} ${t.notes ?? ''}`;
   if (/\baprs\b/i.test(what)) return { chip: 'APRS', label: 'APRS packet (listen)', cls: 'data', transmit: false };
   if (/\bsstv\b/i.test(what)) return { chip: 'SSTV', label: 'SSTV images (listen)', cls: 'data', transmit: false };

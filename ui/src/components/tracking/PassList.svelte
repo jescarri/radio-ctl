@@ -2,7 +2,8 @@
   import { clock, compass } from '../../lib/geo';
   import type { PassEntry } from '../../lib/types';
 
-  // Upcoming passes of my satellites, soonest first, with a countdown.
+  // Upcoming passes of my satellites, soonest first: a countdown to AOS and
+  // the AOS date and time in the browser's time zone.
   interface Props {
     passes: PassEntry[];
     now: Date;
@@ -13,21 +14,29 @@
   }
   let { passes, now, selected = null, onselect, onpredict }: Props = $props();
 
-  const fmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  // No timeZone option: Intl uses the browser's zone.
+  const fmt = new Intl.DateTimeFormat(undefined, {
+    weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })
+    .formatToParts(new Date()).find((x) => x.type === 'timeZoneName')?.value ?? '';
+  const zoneName = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-  function when(p: PassEntry): string {
+  /** Countdown to AOS ("in 12:34", "in 1d 2:03:04"), or the time left in view. */
+  function until(p: PassEntry): string {
     const t = now.getTime();
     const aos = Date.parse(p.aos);
     const los = Date.parse(p.los);
     if (t >= aos && t < los) return `in view · LOS ${clock((los - t) / 1000)}`;
-    if (aos - t < 3 * 3600_000) return `in ${clock((aos - t) / 1000)}`;
-    return fmt.format(new Date(aos));
+    const s = Math.max(0, (aos - t) / 1000);
+    const days = Math.floor(s / 86400);
+    return `in ${days ? `${days}d ` : ''}${clock(s - days * 86400)}`;
   }
 </script>
 
 <table class="list passes" data-testid="pass-list">
   <thead>
-    <tr><th>Satellite</th><th>AOS</th><th>Max el</th><th>Direction</th><th>Duration</th>{#if onpredict}<th></th>{/if}</tr>
+    <tr><th>Satellite</th><th>AOS in</th><th title={zoneName}>AOS time{zone ? ` (${zone})` : ''}</th><th>Max el</th><th>Direction</th><th>Duration</th>{#if onpredict}<th></th>{/if}</tr>
   </thead>
   <tbody>
     {#each passes as p (p.norad_id + p.aos)}
@@ -38,7 +47,8 @@
             {#if p.favorite}<span class="star" aria-label="favourite">★</span>{/if}{p.satellite}
           </button>
         </td>
-        <td class="mono">{when(p)}</td>
+        <td class="mono" data-testid="pass-countdown">{until(p)}</td>
+        <td class="mono" data-testid="pass-aos" title="{new Date(p.aos).toString()}">{fmt.format(new Date(p.aos))}</td>
         <td class="mono" class:high={p.max_el >= 45}>{p.max_el.toFixed(0)}°</td>
         <td>{compass(p.aos_az)} → {compass(p.los_az)}</td>
         <td class="mono">{clock(p.duration_s)}</td>
@@ -50,7 +60,7 @@
         {/if}
       </tr>
     {:else}
-      <tr><td colspan={onpredict ? 6 : 5} class="muted">No passes above the minimum elevation in this window.</td></tr>
+      <tr><td colspan={onpredict ? 7 : 6} class="muted">No passes above the minimum elevation in this window.</td></tr>
     {/each}
   </tbody>
 </table>

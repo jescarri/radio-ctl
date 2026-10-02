@@ -159,6 +159,7 @@ export class Api {
     this.post<TrackingStatus>('/api/v1/tracking', c);
   tuneTracking = (downlinkHz: number) => this.put<TrackingStatus>('/api/v1/tracking', { downlink_hz: Math.round(downlinkHz) });
   resumeTracking = () => this.post<TrackingStatus>('/api/v1/tracking/resume');
+  syncTracking = () => this.post<TrackingStatus>('/api/v1/tracking/sync');
   stopTracking = () => this.del<TrackingStatus>('/api/v1/tracking');
 }
 

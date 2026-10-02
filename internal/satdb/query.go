@@ -51,7 +51,7 @@ func (f Filter) txMatch(t store.CatalogTransmitter) bool {
 	}
 	if f.IC910 {
 		w := Workable(t)
-		if w != Duplex && !(f.RXOnly && w == RXOnly) {
+		if !Transmits(w) && !(f.RXOnly && w == RXOnly) {
 			return false
 		}
 	}
@@ -146,8 +146,11 @@ func (s *Service) makeEntry(c store.CatalogSatellite, myID int64, hasTLE bool, t
 	}
 	for _, tx := range c.Transmitters {
 		w := Workable(tx)
-		if tx.Alive && tx.Status == "active" && (w == Duplex || (w == RXOnly && e.IC910 == "")) {
-			e.IC910 = w
+		if tx.Alive && tx.Status == "active" {
+			switch {
+			case w == Duplex, w == Simplex && e.IC910 != Duplex, w == RXOnly && e.IC910 == "":
+				e.IC910 = w
+			}
 		}
 		e.Transmitters = append(e.Transmitters, TxEntry{CatalogTransmitter: tx, IC910: w, Match: true})
 	}

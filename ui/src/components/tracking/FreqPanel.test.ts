@@ -49,8 +49,48 @@ describe('FreqPanel', () => {
     render(FreqPanel, { tp: rs44, look: null, pass: null, now: new Date(), live: null, position: 435_669_500, onposition });
     await fireEvent.click(screen.getByText('+1 kHz'));
     expect(onposition).toHaveBeenLastCalledWith(435_670_000);
+    // Steps build on the last target, not on the (not yet updated) prop.
     await fireEvent.click(screen.getByText('−100 Hz'));
-    expect(onposition).toHaveBeenLastCalledWith(435_669_400);
+    expect(onposition).toHaveBeenLastCalledWith(435_669_900);
+  });
+
+  it('has a tuning dial for SSB, stepping by the chosen step', async () => {
+    const onposition = vi.fn();
+    render(FreqPanel, { tp: rs44, look: null, pass: null, now: new Date(), live: null, position: 435_640_000, onposition });
+    const dial = screen.getByRole('slider', { name: 'TUNE · 10 Hz' });
+    await fireEvent.wheel(dial, { deltaY: -1 });
+    expect(onposition).toHaveBeenLastCalledWith(435_640_010);
+    await fireEvent.click(screen.getByRole('radio', { name: '100' }));
+    await fireEvent.wheel(screen.getByRole('slider', { name: 'TUNE · 100 Hz' }), { deltaY: 1 });
+    expect(onposition).toHaveBeenLastCalledWith(435_639_910);
+    // The slider is still there.
+    expect(screen.getByTestId('track-passband')).toBeInTheDocument();
+  });
+
+  it('SYNC asks the tracker to re-centre while tracking, else centres the preview', async () => {
+    const onposition = vi.fn();
+    const onsync = vi.fn();
+    const { rerender } = render(FreqPanel, { tp: rs44, look: null, pass: null, now: new Date(), live: null, position: 435_620_000, onposition, onsync });
+    await fireEvent.click(screen.getByTestId('track-sync'));
+    expect(onposition).toHaveBeenLastCalledWith(435_640_000);
+    expect(onsync).not.toHaveBeenCalled();
+    const live = { state: 'tracking', simulate: false, stop_at_los: true, updates: 1, downlink_sat_hz: 435_620_000, downlink_hz: 435_625_000,
+      uplink_hz: 145_978_000, uplink_sat_hz: 145_980_000, downlink_shift_hz: 5000, uplink_shift_hz: -2000 } as TrackingStatus;
+    await rerender({ tp: rs44, look: null, pass: null, now: new Date(), live, position: 435_620_000, onposition, onsync });
+    await fireEvent.click(screen.getByTestId('track-sync'));
+    expect(onsync).toHaveBeenCalledOnce();
+  });
+});
+
+describe('FreqPanel with a simplex digipeater', () => {
+  it('transmits on the receiving band, marked DUP, with no dial', () => {
+    const aprs: Transponder = { id: 12, name: 'Mode V APRS', type: 'simplex', uplink_low_hz: 145_825_000, downlink_low_hz: 145_825_000,
+      uplink_mode: 'FM', downlink_mode: 'FM', uplink_band: 'Main' };
+    render(FreqPanel, { tp: aprs, look: look(30, -5), pass: null, now: new Date(), live: null, position: 145_825_000, onposition: vi.fn() });
+    expect(screen.getByText('DUP')).toBeInTheDocument();
+    expect(screen.getAllByText('SUB')).toHaveLength(2);
+    expect(screen.queryByTestId('track-dial')).toBeNull();
+    expect(screen.getByTestId('uplink-freq')).toBeInTheDocument();
   });
 });
 

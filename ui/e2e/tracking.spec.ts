@@ -21,9 +21,10 @@ test('catalog: sync, IC-910 filter, add to my satellites', async ({ page }) => {
   await page.getByTestId('catalog-sync').click();
   await expect(page.getByTestId('catalog-status')).toContainText('7 satellites');
   const list = page.getByTestId('catalog-list');
-  // IC-910 quick filter is on: XW-2H (inactive FM, same-band digipeater) is not listed.
+  // IC-910 quick filter is on: XW-2H (inactive FM transponder) is listed
+  // for its same-band APRS digipeater, worked simplex on one receiver.
   await expect(list).toContainText('AO-91');
-  await expect(list).not.toContainText('CAS-3H');
+  await expect(list.getByRole('row').filter({ hasText: 'CAS-3H' })).toContainText('simplex');
   await page.getByTestId('filter-ic910').click();
   await expect(list).toContainText('CAS-3H');
   await page.getByTestId('filter-ic910').click();
@@ -47,6 +48,9 @@ test('station from a grid square, then passes', async ({ page }) => {
   await page.getByTestId('station-save').click();
   await expect(page.getByTestId('station-button')).toContainText('EK09kk');
   await expect(page.getByTestId('pass-list').locator('tbody tr').first()).not.toContainText('No passes');
+  // Each pass has a countdown and its AOS date and time.
+  await expect(page.getByTestId('pass-countdown').first()).toContainText(/^in /);
+  await expect(page.getByTestId('pass-aos').first()).toContainText(/\d{1,2}:\d{2}:\d{2}/);
   const st = await (await page.request.get('/api/v1/station')).json();
   expect(st.grid).toBe('EK09kk');
   expect(st.lat).toBeCloseTo(19.44, 1);
@@ -230,6 +234,14 @@ test('RS-44 channels: switch from the SSB transponder to the CW beacon while tra
   await page.getByTestId('channel-1').click();
   await expect(page.getByTestId('channel-1')).toContainText('● LIVE');
   expect((await (await page.request.get('/api/v1/tracking')).json()).type).toBe('linear_inverting');
+
+  // The tuning dial moves the passband; SYNC brings it back to the centre.
+  const dial = page.getByTestId('track-dial').getByRole('slider');
+  await page.getByTestId('track-dial').getByRole('radio', { name: '500' }).click();
+  for (let i = 0; i < 4; i++) await dial.dispatchEvent('wheel', { deltaY: -1 });
+  await expect.poll(async () => (await (await page.request.get('/api/v1/tracking')).json()).downlink_sat_hz).toBe(435_642_000);
+  await page.getByTestId('track-sync').click();
+  await expect.poll(async () => (await (await page.request.get('/api/v1/tracking')).json()).downlink_sat_hz).toBe(435_640_000);
   await page.getByTestId('track-stop').click();
 });
 
@@ -243,8 +255,17 @@ test('ISS shows its APRS and crew channels', async ({ page }) => {
   await expect(channels).toContainText('145.825');
   await expect(channels).toContainText('crew R2+3');
   await expect(channels).toContainText('Mode U APRS test');
-  // 145.800 FM is listed once, not once per SatNOGS entry.
-  await expect(channels.getByRole('radio').filter({ hasText: '↓ 145.800' })).toHaveCount(1);
+  // 145.800 FM: the two crew channels (different uplinks), SSTV adds no
+  // listen-only duplicate.
+  await expect(channels.getByRole('radio').filter({ hasText: '↓ 145.800' })).toHaveCount(2);
+  // The APRS digipeater is a repeater, not receive only: simplex on 145.825.
+  const aprs = channels.getByRole('radio').filter({ hasText: 'Mode V APRS' });
+  await expect(aprs).toContainText('TX + RX');
+  await expect(aprs).toContainText('↑ 145.825');
+  const sats = await (await page.request.get('/api/v1/satellites')).json();
+  const iss = sats.find((s: { name: string }) => s.name === 'ISS');
+  const tp = iss.transponders.find((t: { name: string }) => t.name === 'Mode V APRS');
+  expect(tp.type).toBe('simplex');
 });
 
 test('a hand-edited satellite is offered the channels SatNOGS has', async ({ page }) => {

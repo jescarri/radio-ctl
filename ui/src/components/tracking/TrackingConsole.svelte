@@ -5,7 +5,7 @@
   import { isEditable } from '../../lib/keyboard';
   import { footprintDeg, lookAt } from '../../lib/replay';
   import { selection } from '../../lib/selection.svelte';
-  import { downlinkRange, isBeacon, isLinear, isSingle, tune } from '../../lib/transponder';
+  import { downlinkRange, isBeacon, isLinear, isSimplex, isSingle, tune } from '../../lib/transponder';
   import type { Look, OrbitInfo, Pass, PassEntry, Position, Satellite, Station, Transponder } from '../../lib/types';
   import Modal from '../common/Modal.svelte';
   import SyncTLEButton from '../common/SyncTLEButton.svelte';
@@ -280,24 +280,31 @@
     selectNorad(Number((e.currentTarget as HTMLSelectElement).value));
   }
   // Switch channel (transponder, beacon, telemetry). While tracking this
-  // satellite the radio is re-set up for the new channel at once.
+  // satellite the radio is hot-swapped to the new channel at once. The test
+  // is against the channel the tracker runs, not the one shown: a card that
+  // is selected but not live still switches the radio when clicked.
   let switching = $state(false);
   async function pickChannel(tp: Transponder) {
-    if (!selSat || tp.id === selTp?.id || switching) return;
-    selection.set(selSat.norad_id!, selSat.id!, tp.id!);
+    if (!selSat || switching) return;
     const t = tracking;
-    if (!running || !t || t.satellite_id !== selSat.id) return;
+    const swap = running && !!t && t.satellite_id === selSat.id && t.transponder_id !== tp.id;
+    if (tp.id === selTp?.id && !swap) return;
+    selection.set(selSat.norad_id!, selSat.id!, tp.id!);
+    if (!swap) return;
     switching = true;
     message = '';
     const st = await radio.run(`switch to ${tp.name}`, () =>
-      radio.api.startTracking({ satellite_id: selSat.id!, transponder_id: tp.id!, stop_at_los: t.stop_at_los }),
+      radio.api.startTracking({ satellite_id: selSat.id!, transponder_id: tp.id!, stop_at_los: t!.stop_at_los }),
     );
     switching = false;
     if (st) {
       radio.tracking = st;
+      position = st.downlink_sat_hz ?? position;
       message = isBeacon(tp)
         ? `Listening to ${tp.name} on ${st.downlink_band} — receive only.`
-        : `Switched to ${tp.name}: downlink ${st.downlink_band}, uplink ${st.uplink_band}.`;
+        : isSimplex(tp)
+          ? `Switched to ${tp.name}: ${st.downlink_band}, half duplex through the duplex offset.`
+          : `Switched to ${tp.name}: downlink ${st.downlink_band}, uplink ${st.uplink_band}.`;
     }
   }
   // Satellites entered or edited by hand don't follow SatNOGS: offer the
@@ -368,6 +375,18 @@
     const st = await radio.run('resume tracking', () => radio.api.resumeTracking());
     if (st) radio.tracking = st;
   }
+  let syncing = $state(false);
+  async function sync() {
+    clearTimeout(pending);
+    movedAt = 0;
+    syncing = true;
+    const st = await radio.run('sync', () => radio.api.syncTracking());
+    syncing = false;
+    if (st) {
+      radio.tracking = st;
+      if (st.downlink_sat_hz) position = st.downlink_sat_hz;
+    }
+  }
 
   function stationSaved(s: Station) {
     station = s;
@@ -424,6 +443,8 @@
       {#if tracking?.state === 'paused'}
         <button class="btn primary" onclick={resume} data-testid="track-resume">Resume</button>
       {/if}
+      <button class="btn" onclick={sync} disabled={syncing} data-testid="track-sync-top"
+        title="Re-centre: middle of the passband (FM: nominal frequency), re-send both frequencies, resume if paused">⟲ Sync</button>
       <button class="btn danger" onclick={stop} data-testid="track-stop">■ Stop</button>
     {:else}
       <button class="btn primary" onclick={start} disabled={!selSat || !selTp || !station} data-testid="track-start"
@@ -478,7 +499,8 @@
   {#if radio.lastError}<p class="banner warn" role="alert">{radio.lastError}</p>{/if}
 
   <section class="card">
-    <FreqPanel tp={selTp} {look} aosLook={orbit?.aos_look ?? null} {pass} {now} live={live} {position} onposition={setPosition} />
+    <FreqPanel tp={selTp} {look} aosLook={orbit?.aos_look ?? null} {pass} {now} live={live} {position} onposition={setPosition}
+      onsync={sync} {syncing} />
     {#if selSat && selTp && !isBeacon(selTp)}
       {#key selTp.id}
         <TonePanel {radio} sat={selSat} tp={selTp} {live} onsaved={(s) => (sats = sats.map((x) => (x.id === s.id ? s : x)))} />
@@ -487,7 +509,7 @@
     {#if !live && selTp}
       <p class="muted small hint">
         Preview: what the radio would be set to now (below the horizon it waits on the AOS Doppler). ▶ Track sets up the radio (satellite mode, modes, tone) and keeps both
-        frequencies on Doppler; tune the downlink here or on the radio and the uplink follows.
+        frequencies on Doppler; tune here or with either dial on the radio and the other side follows. Switching channel while tracking hot-swaps the radio.
       </p>
     {:else if live}
       <p class="muted small hint">{live.updates} frequency updates sent{live.simulate ? ' (simulated — daemon is read-only)' : ''}.

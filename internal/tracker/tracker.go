@@ -1,8 +1,9 @@
 // Package tracker steers the IC-910 through a satellite pass: it keeps the
 // downlink receiver and the uplink on Doppler-corrected frequencies, follows
-// the operator tuning through a linear transponder (turn the downlink dial,
-// the uplink follows — reversed for inverting transponders), pre-positions
-// the radio before AOS and stops at LOS.
+// the operator tuning through a linear transponder (turn either dial and the
+// other follows — reversed for inverting transponders), pre-positions the
+// radio before AOS and stops at LOS. The channel can be switched while
+// tracking (hot swap).
 //
 // Safety: the tracker only ever changes frequencies and (once, at start)
 // applies the transponder setup — satellite mode, modes and the uplink tone —
@@ -126,9 +127,24 @@ type Tracker struct {
 	lastDown uint64 // last frequencies sent (0 = none yet)
 	lastUp   uint64
 	lastRR   float64 // range rate used for lastDown
+	lastUpRR float64 // range rate used for lastUp
 	failures int
 	downBand rig.VFO
 	upBand   rig.VFO
+	// Simplex channels transmit through the duplex offset of the receiver.
+	duplexSet bool
+	lastShift rig.Shift
+	lastOffs  int
+
+	// The published session. t.mu is held across radio I/O (which can take
+	// seconds when the radio does not answer), so Status reads this copy
+	// instead and OnUpdate runs after t.mu is released: neither the API nor
+	// the WebSocket hub ever waits on the radio or takes locks in an order
+	// that could deadlock with a tick.
+	snapMu      sync.Mutex
+	snap        Status
+	pubMu       sync.Mutex // keeps publishes in order
+	seq, pubSeq uint64
 }
 
 // New builds a tracker.
@@ -142,7 +158,8 @@ func New(o Options) *Tracker {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Tracker{o: o, status: Status{State: StateIdle, Simulate: o.Simulate}}
+	idle := Status{State: StateIdle, Simulate: o.Simulate}
+	return &Tracker{o: o, status: idle, snap: idle}
 }
 
 // SetOnUpdate replaces the update callback (set before Run).
@@ -152,15 +169,38 @@ func (t *Tracker) SetOnUpdate(fn func(Status)) {
 	t.mu.Unlock()
 }
 
-// Status returns the current session.
+// Status returns the session as last published. It never waits for an
+// update in progress (and so never for the radio).
 func (t *Tracker) Status() Status {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.copyStatus()
+	t.snapMu.Lock()
+	defer t.snapMu.Unlock()
+	return clone(t.snap)
 }
 
-func (t *Tracker) copyStatus() Status {
-	s := t.status
+// release publishes the session, unlocks t.mu and then calls OnUpdate.
+// Caller holds t.mu.
+func (t *Tracker) release() Status {
+	s := t.copyStatus()
+	t.seq++
+	seq, fn := t.seq, t.o.OnUpdate
+	t.mu.Unlock()
+	t.pubMu.Lock()
+	defer t.pubMu.Unlock()
+	if seq > t.pubSeq { // an older update finishing late is not pushed over a newer one
+		t.pubSeq = seq
+		t.snapMu.Lock()
+		t.snap = clone(s)
+		t.snapMu.Unlock()
+		if fn != nil {
+			fn(s)
+		}
+	}
+	return s
+}
+
+func (t *Tracker) copyStatus() Status { return clone(t.status) }
+
+func clone(s Status) Status {
 	if s.Look != nil {
 		l := *s.Look
 		s.Look = &l
@@ -177,45 +217,65 @@ func (t *Tracker) active() bool {
 }
 
 // Start begins tracking a transponder: the radio is set up (satellite mode,
-// modes, tone) and the frequencies follow Doppler from now on.
+// modes, tone) and the frequencies follow Doppler from now on. Called while
+// a session runs it hot-swaps the channel: the radio is set up for the new
+// one at once, with no tick in between steering it to the old one.
 func (t *Tracker) Start(cfg Config) (Status, error) {
-	sat, tp, err := t.o.Store.Transponder(cfg.SatelliteID, cfg.TransponderID)
-	if err != nil {
+	t.mu.Lock()
+	if err := t.startLocked(cfg); err != nil {
+		t.mu.Unlock()
 		return Status{}, err
 	}
+	return t.release(), nil
+}
+
+func (t *Tracker) startLocked(cfg Config) error {
+	sat, tp, err := t.o.Store.Transponder(cfg.SatelliteID, cfg.TransponderID)
+	if err != nil {
+		return err
+	}
 	if sat.NoradID == 0 {
-		return Status{}, ErrNoNorad
+		return ErrNoNorad
 	}
 	orb, err := t.o.Orbits.Orbit(sat.NoradID)
 	if err != nil {
-		return Status{}, err
+		return err
 	}
 	st, err := t.o.Store.Station()
 	if err != nil {
-		return Status{}, err
+		return err
 	}
+	running := t.active() || t.status.State == StatePaused
 	stop := true
 	if cfg.StopAtLOS != nil {
 		stop = *cfg.StopAtLOS
+	} else if running {
+		stop = t.status.StopAtLOS
 	}
 	_, down := tp.Tune(cfg.DownlinkHz)
 	if tp.Single() && cfg.DownlinkHz != 0 {
 		off := int64(cfg.DownlinkHz) - int64(tp.DownlinkLowHz)
 		if off < -maxFMOffset || off > maxFMOffset {
-			return Status{}, &store.ValidationError{Msg: fmt.Sprintf("the downlink can be moved by at most %d kHz from %d Hz", maxFMOffset/1000, tp.DownlinkLowHz)}
+			return &store.ValidationError{Msg: fmt.Sprintf("the downlink can be moved by at most %d kHz from %d Hz", maxFMOffset/1000, tp.DownlinkLowHz)}
 		}
 	}
 	if !t.o.Simulate {
+		if running && t.tp.SameBand() {
+			t.clearDuplex()
+		}
 		p := store.TransponderPreset(sat, tp, down)
 		if _, err := p.Apply(t.o.Rig); err != nil {
-			return Status{}, fmt.Errorf("setting up the radio: %w", err)
+			return fmt.Errorf("setting up the radio: %w", err)
 		}
 	}
 
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.sat, t.tp, t.orb, t.station, t.pass = sat, tp, orb, st.Orbit(), nil
-	t.downSat, t.fmOffset, t.lastDown, t.lastUp, t.lastRR, t.failures = down, 0, 0, 0, 0, 0
+	keepPass := running && t.sat.NoradID == sat.NoradID
+	t.sat, t.tp, t.orb, t.station = sat, tp, orb, st.Orbit()
+	if !keepPass {
+		t.pass = nil
+	}
+	t.downSat, t.fmOffset, t.lastDown, t.lastUp, t.lastRR, t.lastUpRR, t.failures = down, 0, 0, 0, 0, 0, 0
+	t.duplexSet, t.lastShift, t.lastOffs = false, rig.ShiftNone, 0
 	if tp.Single() {
 		t.downSat = tp.DownlinkLowHz
 		if cfg.DownlinkHz != 0 {
@@ -226,6 +286,9 @@ func (t *Tracker) Start(cfg Config) (Status, error) {
 	if tp.UplinkBand == "Main" {
 		t.upBand, t.downBand = rig.VFOMain, rig.VFOSub
 	}
+	if tp.SameBand() {
+		t.upBand = t.downBand // one receiver, half duplex
+	}
 	now := t.o.Now()
 	t.status = Status{
 		State: StateWaiting, Simulate: t.o.Simulate, SatelliteID: sat.ID, TransponderID: tp.ID,
@@ -233,35 +296,60 @@ func (t *Tracker) Start(cfg Config) (Status, error) {
 		UplinkMode: tp.UplinkMode, DownlinkMode: tp.DownlinkMode, ToneHz: tp.ToneHz, ToneSource: tp.ToneSource, StopAtLOS: stop,
 		DownlinkBand: t.downBand.String(), UplinkBand: t.upBand.String(), Started: now,
 	}
-	t.o.Log.Info("tracker: started", "satellite", sat.Name, "transponder", tp.Name, "simulate", t.o.Simulate)
+	verb := "started"
+	if running {
+		verb = "switched"
+	}
+	t.o.Log.Info("tracker: "+verb, "satellite", sat.Name, "transponder", tp.Name, "simulate", t.o.Simulate)
 	t.tickLocked()
-	return t.copyStatus(), nil
+	return nil
 }
 
-// Stop ends the session. The radio stays where it is.
+// Stop ends the session. The radio stays where it is (a simplex channel's
+// Doppler duplex offset is switched off).
 func (t *Tracker) Stop() Status {
 	t.mu.Lock()
 	if t.status.State != StateIdle {
 		t.o.Log.Info("tracker: stopped", "satellite", t.status.Satellite)
+		if !t.o.Simulate && t.tp.SameBand() {
+			t.clearDuplex()
+		}
 	}
 	t.status = Status{State: StateIdle, Simulate: t.o.Simulate}
-	s := t.copyStatus()
-	t.mu.Unlock()
-	t.publish(s)
-	return s
+	return t.release()
 }
 
 // Resume continues a paused session.
 func (t *Tracker) Resume() (Status, error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.status.State != StatePaused {
+		defer t.mu.Unlock()
 		return t.copyStatus(), &store.ValidationError{Msg: "tracking is not paused"}
 	}
 	t.status.State, t.status.Reason, t.failures = StateWaiting, "", 0
-	t.lastDown, t.lastUp = 0, 0 // re-send both
+	t.lastDown, t.lastUp, t.duplexSet = 0, 0, false // re-send both
 	t.tickLocked()
-	return t.copyStatus(), nil
+	return t.release(), nil
+}
+
+// Sync re-centres the session: a linear transponder goes back to the middle
+// of its passband, an FM channel to its nominal frequency. Both frequencies
+// are sent again, and a paused session resumes.
+func (t *Tracker) Sync() (Status, error) {
+	t.mu.Lock()
+	if !t.active() && t.status.State != StatePaused {
+		defer t.mu.Unlock()
+		return t.copyStatus(), ErrActive
+	}
+	_, t.downSat = t.tp.Tune(0)
+	t.fmOffset = 0
+	if t.status.State == StatePaused {
+		t.status.State, t.status.Reason = StateWaiting, ""
+	}
+	t.failures, t.lastDown, t.lastUp, t.duplexSet = 0, 0, 0, false
+	t.o.Log.Info("tracker: sync", "satellite", t.status.Satellite, "transponder", t.status.Transponder)
+	t.tickLocked()
+	return t.release(), nil
 }
 
 // Tune moves the session: for a linear transponder hz is the new position in
@@ -269,13 +357,14 @@ func (t *Tracker) Resume() (Status, error) {
 // downlink within ±20 kHz of nominal (drift compensation).
 func (t *Tracker) Tune(hz uint64) (Status, error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if !t.active() && t.status.State != StatePaused {
+		defer t.mu.Unlock()
 		return t.copyStatus(), ErrActive
 	}
 	if t.tp.Single() {
 		off := int64(hz) - int64(t.tp.DownlinkLowHz)
 		if off < -maxFMOffset || off > maxFMOffset {
+			defer t.mu.Unlock()
 			return t.copyStatus(), &store.ValidationError{Msg: fmt.Sprintf("the downlink can be moved by at most %d kHz from %d Hz", maxFMOffset/1000, t.tp.DownlinkLowHz)}
 		}
 		t.fmOffset = off
@@ -283,7 +372,7 @@ func (t *Tracker) Tune(hz uint64) (Status, error) {
 		_, t.downSat = t.tp.Tune(hz)
 	}
 	t.tickLocked()
-	return t.copyStatus(), nil
+	return t.release(), nil
 }
 
 // Run updates the session every interval until stop is closed.
@@ -303,25 +392,27 @@ func (t *Tracker) Run(stop <-chan struct{}) {
 // Tick runs one update (Run calls it every interval).
 func (t *Tracker) Tick() {
 	t.mu.Lock()
-	t.tickLocked()
+	if t.tickLocked() {
+		t.release()
+		return
+	}
 	t.mu.Unlock()
 }
 
-func (t *Tracker) publish(s Status) {
-	if t.o.OnUpdate != nil {
-		t.o.OnUpdate(s)
-	}
-}
-
 // tickLocked computes the look angles and Doppler and, when the radio is
-// due, sends the new frequencies. Caller holds t.mu.
-func (t *Tracker) tickLocked() {
+// due, sends the new frequencies. It reports whether a session was updated
+// (the caller publishes it). Caller holds t.mu.
+func (t *Tracker) tickLocked() bool {
 	if !t.active() {
-		return
+		return false
 	}
 	now := t.o.Now()
-	defer func() { t.status.Updated = now; t.publish(t.copyStatus()) }()
+	defer func() { t.status.Updated = now }()
+	t.tickActive(now)
+	return true
+}
 
+func (t *Tracker) tickActive(now time.Time) {
 	look, err := t.orb.Look(t.station, now)
 	if err != nil {
 		t.pause("orbit: " + err.Error())
@@ -391,11 +482,18 @@ func (t *Tracker) tickLocked() {
 	thr := func(res uint64) uint64 { return max(res, 10) }
 	sendDown := t.lastDown == 0 || absDiff(down, t.lastDown) >= thr(res)
 	sendUp := !receiveOnly && (t.lastUp == 0 || absDiff(up, t.lastUp) >= thr(resUp))
+	// Simplex: the transmit frequency is the receive frequency plus the
+	// duplex offset, so it is re-set whenever either end moves.
+	shift, offs := duplexFor(down, up)
+	if t.tp.SameBand() {
+		sendUp = !t.duplexSet || shift != t.lastShift || offs != t.lastOffs
+	}
 	if !sendDown && !sendUp {
 		return
 	}
 	if t.o.Simulate {
-		t.lastDown, t.lastUp, t.lastRR = down, up, rr
+		t.lastDown, t.lastUp, t.lastRR, t.lastUpRR = down, up, rr, rr
+		t.duplexSet, t.lastShift, t.lastOffs = true, shift, offs
 		return
 	}
 	err = t.o.Rig.Do(func(s *rig.Session) error {
@@ -404,7 +502,19 @@ func (t *Tracker) tickLocked() {
 				return fmt.Errorf("downlink %s: %w", t.downBand, err)
 			}
 		}
-		if sendUp {
+		switch {
+		case sendUp && t.tp.SameBand():
+			if !t.duplexSet || shift != t.lastShift {
+				if err := s.SetRptrShift(t.downBand, shift); err != nil {
+					return fmt.Errorf("uplink duplex %s: %w", shift, err)
+				}
+			}
+			if shift != rig.ShiftNone && (!t.duplexSet || offs != t.lastOffs) {
+				if err := s.SetRptrOffs(t.downBand, offs); err != nil {
+					return fmt.Errorf("uplink offset %d Hz: %w", offs, err)
+				}
+			}
+		case sendUp:
 			if err := s.SetFreq(t.upBand, up); err != nil {
 				return fmt.Errorf("uplink %s: %w", t.upBand, err)
 			}
@@ -425,40 +535,102 @@ func (t *Tracker) tickLocked() {
 		t.status.Updates++
 	}
 	if sendUp {
-		t.lastUp = up
+		t.lastUp, t.lastUpRR = up, rr
+		t.duplexSet, t.lastShift, t.lastOffs = true, shift, offs
 		t.status.Updates++
 	}
 }
 
-// followOperator compares what the radio shows with what was last sent. A
-// moved downlink means the operator tuned (front panel, web console or
-// another client): the passband position follows. A moved uplink means
-// another program is steering the radio: the session pauses rather than
-// fighting it.
+// duplexFor is the repeater shift and offset that make a receiver tuned to
+// down transmit on up (simplex channels; 100 Hz resolution on the IC-910).
+func duplexFor(down, up uint64) (rig.Shift, int) {
+	switch d := int64(up) - int64(down); {
+	case up == 0 || (d > -100 && d < 100):
+		return rig.ShiftNone, 0
+	case d > 0:
+		return rig.ShiftPlus, int(d / 100 * 100)
+	default:
+		return rig.ShiftMinus, int(-d / 100 * 100)
+	}
+}
+
+// clearDuplex switches off the duplex offset a simplex session set, so the
+// receiver does not keep transmitting off frequency after it. Caller holds
+// t.mu.
+func (t *Tracker) clearDuplex() {
+	if !t.duplexSet || t.lastShift == rig.ShiftNone {
+		return
+	}
+	if err := t.o.Rig.Do(func(s *rig.Session) error { return s.SetRptrShift(t.downBand, rig.ShiftNone) }); err != nil {
+		t.o.Log.Warn("tracker: clearing the simplex duplex offset", "err", err)
+	}
+	t.duplexSet = false
+}
+
+// followOperator reads both frequencies back from the radio and compares
+// them with what was last sent. A moved downlink means the operator tuned
+// (front-panel dial, web console or another client): the passband position
+// follows and the uplink is re-computed. On a linear transponder a moved
+// uplink is followed the same way — turning the TX dial moves the downlink.
+// A moved uplink on an FM channel means another program is steering the
+// radio: the session pauses rather than fighting it.
+//
+// The frequencies are read over CAT rather than taken from the transceive
+// cache: a transceive broadcast does not say which receiver it came from, so
+// a turn of the TX dial could be filed under the wrong one.
 func (t *Tracker) followOperator() {
 	if t.o.Simulate || t.lastDown == 0 {
 		return
 	}
-	snap := t.o.Rig.Snapshot()
-	if up, ok := snap.Bands[t.upBand.String()]; ok && t.lastUp != 0 && up.FreqHz != 0 && absDiff(up.FreqHz, t.lastUp) > 5 {
+	readUp := !t.tp.ReceiveOnly() && !t.tp.SameBand() && t.lastUp != 0
+	var down, up uint64
+	err := t.o.Rig.Do(func(s *rig.Session) error {
+		var err error
+		if down, err = s.GetFreq(t.downBand); err != nil || !readUp {
+			return err
+		}
+		up, err = s.GetFreq(t.upBand)
+		return err
+	})
+	if err != nil { // fall back to what the radio last reported
+		t.o.Log.Debug("tracker: reading the radio back", "err", err)
+		t.failures++
+		t.status.LastError = err.Error()
+		if t.failures >= 5 {
+			t.pause("the radio is not answering: " + err.Error())
+			return
+		}
+		snap := t.o.Rig.Snapshot()
+		down, up = snap.Bands[t.downBand.String()].FreqHz, 0
+		if readUp {
+			up = snap.Bands[t.upBand.String()].FreqHz
+		}
+	}
+	movedDown := down != 0 && absDiff(down, t.lastDown) > 5
+	movedUp := readUp && up != 0 && absDiff(up, t.lastUp) > 5
+	switch {
+	case movedDown:
+		// Back out the Doppler that was applied to find the satellite-frame
+		// frequency the operator tuned to. If the radio moved the uplink
+		// too (its own satellite tracking) the computed uplink replaces it.
+		sat := float64(down) / (1 - t.lastRR/orbit.SpeedOfLight)
+		if t.tp.Single() {
+			off := int64(math.Round(sat)) - int64(t.tp.DownlinkLowHz)
+			t.fmOffset = max(-maxFMOffset, min(maxFMOffset, off))
+		} else {
+			_, t.downSat = t.tp.Tune(uint64(math.Round(sat)))
+		}
+		t.lastDown = down // the radio is already there
+	case movedUp && !t.tp.Single():
+		// The operator turned the uplink (TX) dial: the satellite-frame
+		// uplink maps back to a passband position and the downlink follows.
+		sat := float64(up) * (1 - t.lastUpRR/orbit.SpeedOfLight)
+		_, t.downSat = t.tp.TuneUplink(uint64(math.Round(sat)))
+		t.lastUp = up // the radio is already there
+	case movedUp:
 		t.pause(fmt.Sprintf("the uplink (%s) was changed to %.6f MHz by someone else; resume to take it back",
-			t.upBand, float64(up.FreqHz)/1e6))
-		return
+			t.upBand, float64(up)/1e6))
 	}
-	d, ok := snap.Bands[t.downBand.String()]
-	if !ok || d.FreqHz == 0 || absDiff(d.FreqHz, t.lastDown) <= 5 {
-		return
-	}
-	// Back out the Doppler that was applied to find the satellite-frame
-	// frequency the operator tuned to.
-	sat := float64(d.FreqHz) / (1 - t.lastRR/orbit.SpeedOfLight)
-	if t.tp.Single() {
-		off := int64(math.Round(sat)) - int64(t.tp.DownlinkLowHz)
-		t.fmOffset = max(-maxFMOffset, min(maxFMOffset, off))
-	} else {
-		_, t.downSat = t.tp.Tune(uint64(math.Round(sat)))
-	}
-	t.lastDown = d.FreqHz // the radio is already there
 }
 
 func (t *Tracker) pause(reason string) {

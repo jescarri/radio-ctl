@@ -103,9 +103,9 @@ func TestCatalogSyncFilterAddAPI(t *testing.T) {
 	if status["satellites"].(float64) != 7 || status["tles"].(float64) != 6 {
 		t.Fatalf("status %v", status)
 	}
-	// IC-910 quick filter.
+	// IC-910 quick filter (XW-2H counts: its APRS digi is worked simplex).
 	list := e.ok(t, "GET", "/api/v1/catalog?ic910=1&alive=1", "")
-	if list["total"].(float64) != 6 {
+	if list["total"].(float64) != 7 {
 		t.Fatalf("ic910 filter: %v", list["total"])
 	}
 	first := list["satellites"].([]any)[0].(map[string]any)
@@ -141,7 +141,7 @@ func TestCatalogSyncFilterAddAPI(t *testing.T) {
 		t.Fatalf("replace: %d", code)
 	}
 	// XW-2H: its FM transponder is dead; the APRS digipeater is same-band, so
-	// the IC-910 can only listen: it comes in as a receive-only beacon.
+	// it comes in as a simplex (half-duplex) channel, the rest receive only.
 	code, xw := e.call(t, "POST", "/api/v1/catalog/40908/add", "")
 	if code != 201 {
 		t.Fatalf("listen-only satellite: %d %v", code, xw)
@@ -150,8 +150,12 @@ func TestCatalogSyncFilterAddAPI(t *testing.T) {
 	modes := map[string]string{}
 	for _, tp := range tps {
 		tp := tp.(map[string]any)
-		if tp["type"] != "beacon" {
-			t.Fatalf("XW-2H: %v is not receive-only", tp)
+		want := "beacon"
+		if tp["name"] == "APRS Digipeater" {
+			want = "simplex"
+		}
+		if tp["type"] != want {
+			t.Fatalf("XW-2H: %v is not %s", tp, want)
 		}
 		modes[tp["name"].(string)] = tp["downlink_mode"].(string)
 	}
@@ -361,8 +365,14 @@ func TestTrackingAPI(t *testing.T) {
 	if code, _ := e.call(t, "POST", "/api/v1/tracking/resume", ""); code != 400 {
 		t.Fatal("resume while tracking")
 	}
+	if st := e.ok(t, "POST", "/api/v1/tracking/sync", ""); st["state"] == "paused" || st["state"] == "idle" {
+		t.Fatalf("sync %v", st)
+	}
 	if st := e.ok(t, "DELETE", "/api/v1/tracking", ""); st["state"] != "idle" {
 		t.Fatalf("stop %v", st)
+	}
+	if code, out := e.call(t, "POST", "/api/v1/tracking/sync", ""); code != 409 || out["code"] != "ENOTRACK" {
+		t.Fatalf("sync while idle: %d %v", code, out)
 	}
 	if code, out := e.call(t, "PUT", "/api/v1/tracking", `{"downlink_hz":435620000}`); code != 409 || out["code"] != "ENOTRACK" {
 		t.Fatalf("tune while idle: %d %v", code, out)

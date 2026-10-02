@@ -64,8 +64,10 @@ export interface RadioEvent {
   source?: 'cat' | 'radio';
 }
 
-/** beacon: receive only (beacon, telemetry) — one downlink, no uplink. */
-export type TransponderType = 'fm' | 'linear' | 'linear_inverting' | 'beacon';
+/** beacon: receive only (beacon, telemetry) — one downlink, no uplink.
+ *  simplex: half duplex on one band (APRS digipeater) — one receiver, the
+ *  uplink through the duplex offset. */
+export type TransponderType = 'fm' | 'simplex' | 'linear' | 'linear_inverting' | 'beacon';
 
 export interface Transponder {
   id?: number;
@@ -172,7 +174,7 @@ export interface CatalogTransmitter {
   invert?: boolean;
   baud?: number;
   service?: string;
-  ic910?: 'duplex' | 'rx' | '';
+  ic910?: 'duplex' | 'simplex' | 'rx' | '';
   match: boolean;
 }
 
@@ -188,7 +190,7 @@ export interface CatalogEntry {
   launched?: string;
   updated?: string;
   designation?: string;
-  ic910?: 'duplex' | 'rx' | '';
+  ic910?: 'duplex' | 'simplex' | 'rx' | '';
   has_tle: boolean;
   tle_epoch?: string;
   my_id?: number;

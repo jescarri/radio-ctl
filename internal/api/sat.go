@@ -48,6 +48,7 @@ func (s *Server) satRoutes() {
 	m.HandleFunc("POST /api/v1/tracking", s.startTracking)
 	m.HandleFunc("PUT /api/v1/tracking", s.tuneTracking)
 	m.HandleFunc("POST /api/v1/tracking/resume", s.resumeTracking)
+	m.HandleFunc("POST /api/v1/tracking/sync", s.syncTracking)
 	m.HandleFunc("DELETE /api/v1/tracking", s.stopTracking)
 }
 
@@ -682,6 +683,17 @@ func (s *Server) tuneTracking(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resumeTracking(w http.ResponseWriter, _ *http.Request) {
 	st, err := s.tracker.Resume()
+	if err != nil {
+		satErr(w, err)
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+// syncTracking re-centres the session (middle of the passband / nominal FM
+// frequency), re-sends both frequencies and resumes a paused session.
+func (s *Server) syncTracking(w http.ResponseWriter, _ *http.Request) {
+	st, err := s.tracker.Sync()
 	if err != nil {
 		satErr(w, err)
 		return

@@ -15,11 +15,21 @@ const (
 	TypeLinear          = "linear"           // passband, uplink moves with downlink
 	TypeLinearInverting = "linear_inverting" // passband, uplink moves against downlink
 	TypeBeacon          = "beacon"           // receive only: one downlink (beacon, telemetry), no uplink
+	// TypeSimplex is a half-duplex channel with uplink and downlink on the
+	// same band (the ISS APRS digipeater on 145.825): one receiver, FM, the
+	// transmit frequency set through the duplex offset.
+	TypeSimplex = "simplex"
 )
 
 // Single reports whether the transponder has one downlink frequency (FM or a
 // beacon) rather than a passband.
-func (t *Transponder) Single() bool { return t.Type == TypeFM || t.Type == TypeBeacon }
+func (t *Transponder) Single() bool {
+	return t.Type == TypeFM || t.Type == TypeBeacon || t.Type == TypeSimplex
+}
+
+// SameBand reports whether uplink and downlink share one receiver (a
+// simplex channel), so the radio is not put in satellite mode.
+func (t *Transponder) SameBand() bool { return t.Type == TypeSimplex }
 
 // ReceiveOnly reports whether the transponder has no uplink.
 func (t *Transponder) ReceiveOnly() bool { return t.Type == TypeBeacon }
@@ -195,12 +205,15 @@ func (t *Transponder) Normalize() error {
 	switch t.Type {
 	case "":
 		t.Type = TypeFM
-	case TypeFM, TypeLinear, TypeLinearInverting, TypeBeacon:
+	case TypeFM, TypeLinear, TypeLinearInverting, TypeBeacon, TypeSimplex:
 	default:
-		return invalid("type must be fm, linear, linear_inverting or beacon")
+		return invalid("type must be fm, simplex, linear, linear_inverting or beacon")
 	}
 	if t.Type == TypeBeacon {
 		return t.normalizeBeacon()
+	}
+	if t.Type == TypeSimplex {
+		return t.normalizeSimplex()
 	}
 	if t.UplinkHighHz == 0 {
 		t.UplinkHighHz = t.UplinkLowHz
@@ -248,6 +261,59 @@ func (t *Transponder) Normalize() error {
 		t.ToneSource = ToneManual
 	case t.ToneHz == 0 && t.ToneSource == ToneManual:
 		t.ToneSource = "" // "no tone" by hand is simply no tone
+	}
+	if t.UplinkBand == "" {
+		t.UplinkBand = "Sub"
+	}
+	if !validBand(t.UplinkBand) {
+		return invalid("uplink_band must be Main or Sub")
+	}
+	return nil
+}
+
+// normalizeSimplex validates a half-duplex channel: one uplink and one
+// downlink frequency on the same band.
+func (t *Transponder) normalizeSimplex() error {
+	if t.UplinkLowHz == 0 {
+		t.UplinkLowHz = t.DownlinkLowHz
+	}
+	if t.UplinkHighHz == 0 {
+		t.UplinkHighHz = t.UplinkLowHz
+	}
+	if t.DownlinkHighHz == 0 {
+		t.DownlinkHighHz = t.DownlinkLowHz
+	}
+	if t.UplinkHighHz != t.UplinkLowHz || t.DownlinkHighHz != t.DownlinkLowHz {
+		return invalid("a simplex channel has a single uplink and downlink frequency")
+	}
+	for _, hz := range []uint64{t.UplinkLowHz, t.DownlinkLowHz} {
+		if !rig.InRxRange(hz) {
+			return invalid("%d Hz is outside the IC-910 bands (144-148, 430-450, 1240-1300 MHz)", hz)
+		}
+	}
+	if bandOf(t.UplinkLowHz) != bandOf(t.DownlinkLowHz) {
+		return invalid("a simplex channel has uplink and downlink on the same band (use fm for two bands)")
+	}
+	if t.UplinkMode == "" {
+		t.UplinkMode = "FM"
+	}
+	if t.DownlinkMode == "" {
+		t.DownlinkMode = "FM"
+	}
+	t.UplinkMode, t.DownlinkMode = strings.ToUpper(t.UplinkMode), strings.ToUpper(t.DownlinkMode)
+	if t.UplinkMode != "FM" || t.DownlinkMode != "FM" {
+		return invalid("a simplex channel is FM (the duplex offset carries the uplink)")
+	}
+	if t.ToneHz != 0 && !validTone(t.ToneHz) {
+		return invalid("%.1f Hz is not a standard CTCSS tone", t.ToneHz)
+	}
+	switch {
+	case t.ToneSource != "" && t.ToneSource != ToneFromSatnogs && t.ToneSource != ToneManual:
+		return invalid("tone_source must be satnogs or manual")
+	case t.ToneHz != 0 && t.ToneSource == "":
+		t.ToneSource = ToneManual
+	case t.ToneHz == 0 && t.ToneSource == ToneManual:
+		t.ToneSource = ""
 	}
 	if t.UplinkBand == "" {
 		t.UplinkBand = "Sub"
@@ -311,6 +377,30 @@ func (t *Transponder) Tune(hz uint64) (uplink, downlink uint64) {
 		return t.UplinkHighHz - off, hz
 	}
 	return t.UplinkLowHz + off, hz
+}
+
+// TuneUplink is the inverse of Tune for a linear transponder: the passband
+// position (downlink, satellite frame) that pairs with uplink hz, clamped to
+// the passband. The operator turned the uplink dial; the downlink follows.
+func (t *Transponder) TuneUplink(hz uint64) (uplink, downlink uint64) {
+	if t.Single() {
+		return t.Tune(0)
+	}
+	hz = min(max(hz, t.UplinkLowHz), t.UplinkHighHz)
+	off := hz - t.UplinkLowHz
+	if t.Type == TypeLinearInverting {
+		off = t.UplinkHighHz - hz
+	}
+	return t.Tune(t.DownlinkLowHz + off)
+}
+
+// DownlinkBand is the receiver that hears the downlink: Main unless the
+// uplink is on Main. A simplex channel uses that receiver for both.
+func (t *Transponder) DownlinkBand() string {
+	if t.UplinkBand == "Main" {
+		return "Sub"
+	}
+	return "Main"
 }
 
 // Normalize fills defaults and validates a repeater.

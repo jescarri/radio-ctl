@@ -122,13 +122,15 @@ func TestSyncAndQuery(t *testing.T) {
 			t.Errorf("IC-910 filter misses %d (got %v)", n, names)
 		}
 	}
-	if _, ok := byNorad[40908]; ok {
-		t.Errorf("XW-2H FM transponder is inactive; its APRS digi is same-band — must not be duplex")
+	// XW-2H's FM transponder is dead; its same-band APRS digipeater is
+	// worked half duplex on one receiver.
+	if e, ok := byNorad[40908]; !ok || e.IC910 != Simplex {
+		t.Errorf("XW-2H APRS digi: %+v", e.IC910)
 	}
-	// Receive-only widens it.
+	// Receive-only never narrows it.
 	rx, _ := s.Query(Filter{IC910: true, RXOnly: true, Alive: true})
-	if len(rx) <= len(got) {
-		t.Errorf("rx filter %d <= duplex %d", len(rx), len(got))
+	if len(rx) < len(got) {
+		t.Errorf("rx filter %d < transmit %d", len(rx), len(got))
 	}
 	// Mode, type, band and text filters.
 	if ssb, _ := s.Query(Filter{Mode: "ssb", Type: "Transponder", Alive: true}); len(ssb) != 2 {
@@ -201,15 +203,19 @@ func TestAddToMineAndRefresh(t *testing.T) {
 		r.DownlinkHighHz != 435_670_000 || r.ToneSource != "" {
 		t.Fatalf("RS-44 %+v", r)
 	}
-	// Listen-only satellite (XW-2H: dead FM transponder, same-band digi):
-	// added with receive-only channels.
+	// XW-2H: dead FM transponder, same-band APRS digi: the digi is a
+	// simplex (half-duplex) channel, the rest receive only.
 	xw, _, _, err := s.AddToMine(40908, false)
 	if err != nil || len(xw.Transponders) == 0 {
 		t.Fatalf("XW-2H: %v %+v", err, xw)
 	}
 	for _, tp := range xw.Transponders {
-		if tp.Type != store.TypeBeacon {
-			t.Fatalf("XW-2H %s is %s", tp.Name, tp.Type)
+		want := store.TypeBeacon
+		if strings.Contains(tp.Name, "APRS") {
+			want = store.TypeSimplex
+		}
+		if tp.Type != want {
+			t.Fatalf("XW-2H %s is %s, want %s", tp.Name, tp.Type, want)
 		}
 	}
 	if _, _, _, err := s.AddToMine(1, false); !errors.Is(err, store.ErrNotFound) {
@@ -498,9 +504,11 @@ func TestStartupAdoptsUntouchedStarterSatellites(t *testing.T) {
 		t.Fatalf("ISS not adopted: %s", iss.Source)
 	}
 	names := map[string]uint64{}
+	types := map[string]string{}
 	count145800 := 0
 	for _, tp := range iss.Transponders {
 		names[tp.Name] = tp.DownlinkLowHz
+		types[tp.Name] = tp.Type
 		if tp.DownlinkLowHz == 145_800_000 {
 			count145800++
 		}
@@ -508,8 +516,14 @@ func TestStartupAdoptsUntouchedStarterSatellites(t *testing.T) {
 	if names["Mode V APRS"] != 145_825_000 || names["Mode U APRS test"] != 437_825_000 || iss.Transponders[0].Type != store.TypeFM {
 		t.Fatalf("ISS channels %v", names)
 	}
-	if count145800 != 1 {
-		t.Fatalf("145.800 FM listed %d times", count145800)
+	// The APRS digipeater is a repeater (simplex on 145.825), not receive only.
+	if types["Mode V APRS"] != store.TypeSimplex {
+		t.Fatalf("ISS APRS is %s", types["Mode V APRS"])
+	}
+	// The crew channels (145.800 down, 145.200 / 144.490 up) are half
+	// duplex; SSTV on 145.800 adds no listen-only duplicate.
+	if count145800 != 2 || types["Mode V-V FM (crew R1)"] != store.TypeSimplex {
+		t.Fatalf("145.800 FM listed %d times: %v", count145800, types)
 	}
 	if _, ok := names["Mode V-V FM (crew R2+3)"]; !ok {
 		t.Fatalf("crew channel name lost its '+': %v", names)

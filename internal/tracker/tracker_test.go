@@ -182,21 +182,47 @@ func TestTrackLinearInverting(t *testing.T) {
 		t.Fatalf("tune: %v %+v", err, st)
 	}
 
-	// Another program moves the uplink: pause instead of fighting.
-	if err := e.rig.Do(func(s *rig.Session) error { return s.SetFreq(rig.VFOSub, 145_900_000) }); err != nil {
-		t.Fatal(err)
-	}
+	// The operator turns the uplink (TX) dial 3 kHz up on the front panel
+	// (no transceive broadcast reaches us): tracking continues, and on the
+	// inverting transponder the passband position moves 3 kHz down.
+	before = st
+	e.fake.Snapshot(func(f *transport.FakeRig) { b := &f.Bands[1]; b.VFO[b.Cur].Freq = st.UplinkHz + 3000 })
 	e.tr.Tick()
-	if st = e.tr.Status(); st.State != StatePaused || !strings.Contains(st.Reason, "uplink") {
-		t.Fatalf("not paused: %+v", st)
+	st = e.tr.Status()
+	if st.State != StateTracking {
+		t.Fatalf("uplink dial paused tracking: %+v", st)
 	}
+	if d := int64(st.UplinkSatHz) - int64(before.UplinkSatHz); d < 2995 || d > 3005 {
+		t.Fatalf("uplink moved %d Hz in the satellite frame", d)
+	}
+	if d := int64(st.DownlinkSatHz) - int64(before.DownlinkSatHz); d > -2995 || d < -3005 {
+		t.Fatalf("inverting downlink moved %d Hz", d)
+	}
+	if e.radio(0) != st.DownlinkHz {
+		t.Fatalf("downlink not re-tuned: radio %d status %d", e.radio(0), st.DownlinkHz)
+	}
+	// The next second the uplink keeps following Doppler from there.
 	e.advance(time.Second)
 	e.tr.Tick()
-	if e.radio(1) != 145_900_000 {
-		t.Fatal("paused tracker still steering the uplink")
+	if st = e.tr.Status(); st.State != StateTracking || absDiff(e.radio(1), st.UplinkHz) >= 10 {
+		t.Fatalf("after uplink dial: %+v radio %d", st, e.radio(1))
 	}
-	if st, err = e.tr.Resume(); err != nil || st.State != StateTracking || e.radio(1) != st.UplinkHz {
-		t.Fatalf("resume: %v %+v radio %d", err, st, e.radio(1))
+
+	// The front-panel downlink dial (with a transceive broadcast) is
+	// followed too.
+	before = st
+	e.fake.TurnDial(st.DownlinkHz - 1500)
+	time.Sleep(20 * time.Millisecond)
+	e.tr.Tick()
+	st = e.tr.Status()
+	if d := int64(st.DownlinkSatHz) - int64(before.DownlinkSatHz); st.State != StateTracking || d < -1505 || d > -1495 {
+		t.Fatalf("downlink dial: moved %d, %+v", d, st)
+	}
+
+	// SYNC: back to the middle of the passband, both frequencies re-sent.
+	if st, err = e.tr.Sync(); err != nil || st.DownlinkSatHz != 435_640_000 || st.UplinkSatHz != 145_965_000 ||
+		e.radio(0) != st.DownlinkHz || e.radio(1) != st.UplinkHz {
+		t.Fatalf("sync: %v %+v radio %d/%d", err, st, e.radio(0), e.radio(1))
 	}
 
 	// Through TCA the downlink shift changes sign.
@@ -264,6 +290,126 @@ func TestFMDriftTuning(t *testing.T) {
 	if _, err := e.tr.Tune(436_900_000); !errors.As(err, &ve) {
 		t.Fatalf("FM tune beyond 20 kHz: %v", err)
 	}
+
+	// An FM uplink has no passband to follow: another program moving it
+	// pauses the session instead of fighting it.
+	if err := e.rig.Do(func(s *rig.Session) error { return s.SetFreq(rig.VFOSub, 145_900_000) }); err != nil {
+		t.Fatal(err)
+	}
+	e.tr.Tick()
+	if st = e.tr.Status(); st.State != StatePaused || !strings.Contains(st.Reason, "uplink") {
+		t.Fatalf("not paused: %+v", st)
+	}
+	e.advance(time.Second)
+	e.tr.Tick()
+	if e.radio(1) != 145_900_000 {
+		t.Fatal("paused tracker still steering the uplink")
+	}
+	if st, err = e.tr.Resume(); err != nil || st.State == StatePaused || e.radio(1) != st.UplinkHz {
+		t.Fatalf("resume: %v %+v radio %d", err, st, e.radio(1))
+	}
+	// SYNC also resumes a paused session, on the nominal frequency.
+	e.tr.Tune(436_797_000)
+	e.rig.Do(func(s *rig.Session) error { return s.SetFreq(rig.VFOSub, 145_900_000) })
+	e.tr.Tick()
+	if st, err = e.tr.Sync(); err != nil || st.State == StatePaused || st.FMOffsetHz != 0 || st.DownlinkSatHz != 436_795_000 ||
+		e.radio(1) != st.UplinkHz {
+		t.Fatalf("sync: %v %+v", err, st)
+	}
+}
+
+func TestHotSwapTransponder(t *testing.T) {
+	e := newEnv(t, false)
+	sat, err := e.st.UpdateSatellite(e.rs44.ID, store.Satellite{Name: "RS-44", NoradID: 44909, Transponders: append(
+		e.rs44.Transponders, store.Transponder{Name: "FM test", Type: store.TypeFM, UplinkLowHz: 145_990_000,
+			DownlinkLowHz: 435_800_000, ToneHz: 67})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := false
+	if _, err := e.tr.Start(Config{SatelliteID: sat.ID, TransponderID: sat.Transponders[0].ID, StopAtLOS: &f}); err != nil {
+		t.Fatal(err)
+	}
+	// A tick runs concurrently with the switch, as the Run loop would.
+	done := make(chan struct{})
+	go func() { e.tr.Tick(); close(done) }()
+	st, err := e.tr.Start(Config{SatelliteID: sat.ID, TransponderID: sat.Transponders[1].ID})
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tr.Tick()
+	st = e.tr.Status()
+	if st.TransponderID != sat.Transponders[1].ID || st.State != StateTracking || st.StopAtLOS {
+		t.Fatalf("switched: %+v", st)
+	}
+	var mainMode, subMode byte
+	e.fake.Snapshot(func(f *transport.FakeRig) {
+		mainMode = f.Bands[0].VFO[f.Bands[0].Cur].Mode
+		subMode = f.Bands[1].VFO[f.Bands[1].Cur].Mode
+	})
+	if e.radio(0) != st.DownlinkHz || e.radio(1) != st.UplinkHz || mainMode != byte(civ.ModeFM) || subMode != byte(civ.ModeFM) {
+		t.Fatalf("radio not switched: %d/%d modes %x/%x, want %d/%d FM", e.radio(0), e.radio(1), mainMode, subMode, st.DownlinkHz, st.UplinkHz)
+	}
+	// And back to the linear transponder.
+	if st, err = e.tr.Start(Config{SatelliteID: sat.ID, TransponderID: sat.Transponders[0].ID}); err != nil ||
+		st.DownlinkSatHz != 435_640_000 || e.radio(0) != st.DownlinkHz || e.radio(1) != st.UplinkHz {
+		t.Fatalf("back: %v %+v", err, st)
+	}
+	e.noTransmit()
+}
+
+func TestTrackSimplexDigipeater(t *testing.T) {
+	e := newEnv(t, false)
+	// RS-44's orbit with an ISS-style APRS digipeater: 145.825 both ways.
+	sat, err := e.st.UpdateSatellite(e.rs44.ID, store.Satellite{Name: "RS-44", NoradID: 44909, Transponders: append(
+		e.rs44.Transponders, store.Transponder{Name: "APRS", Type: store.TypeSimplex, DownlinkLowHz: 145_825_000})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aprs := sat.Transponders[1]
+	if aprs.UplinkLowHz != 145_825_000 || aprs.ReceiveOnly() {
+		t.Fatalf("simplex %+v", aprs)
+	}
+	st, err := e.tr.Start(Config{SatelliteID: sat.ID, TransponderID: aprs.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := e.look()
+	wantDown := uint64(orbit.Doppler(145_825_000, l.RangeRateKmS)/100+0.5) * 100
+	wantUp := uint64(orbit.UplinkFor(145_825_000, l.RangeRateKmS)/100+0.5) * 100
+	if st.DownlinkHz != wantDown || st.UplinkHz != wantUp || st.UplinkBand != st.DownlinkBand {
+		t.Fatalf("simplex: %+v want %d/%d", st, wantDown, wantUp)
+	}
+	// One receiver out of satellite mode; it transmits through the duplex
+	// offset (approaching: transmit below the receive frequency).
+	var satMode bool
+	var duplex byte
+	var offs, rx uint64
+	e.fake.Snapshot(func(f *transport.FakeRig) {
+		satMode = f.SatMode
+		for _, b := range f.Bands {
+			if hz := b.VFO[b.Cur].Freq; hz/100_000_000 == 1 {
+				duplex, offs, rx = b.Duplex, b.OffsetHz, hz
+			}
+		}
+	})
+	if satMode || rx != wantDown || duplex != civ.S_SPL_DUP_NEG || offs != wantDown-wantUp {
+		t.Fatalf("radio: sat %v rx %d duplex %x offset %d (want %d)", satMode, rx, duplex, offs, wantDown-wantUp)
+	}
+	// Stop switches the Doppler duplex off.
+	e.tr.Stop()
+	e.fake.Snapshot(func(f *transport.FakeRig) {
+		for _, b := range f.Bands {
+			if b.VFO[b.Cur].Freq/100_000_000 == 1 {
+				duplex = b.Duplex
+			}
+		}
+	})
+	if duplex != civ.S_SPL_SIMPLEX {
+		t.Fatalf("duplex left on after stop: %x", duplex)
+	}
+	e.noTransmit()
 }
 
 func TestSimulateNeverTouchesTheRadio(t *testing.T) {
@@ -387,4 +533,74 @@ func TestTrackBeaconReceiveOnly(t *testing.T) {
 		t.Fatalf("tune %v %+v", err, st)
 	}
 	e.noTransmit()
+}
+
+// The WebSocket hub reads the tracker's status while holding its own lock,
+// and the tracker's updates reach the hub through OnUpdate and radio events.
+// Neither may wait on the other: status reads never block on a tick in
+// progress, and OnUpdate runs outside the tracker's lock.
+func TestStatusNeverWaitsOnTheRadio(t *testing.T) {
+	e := newEnv(t, false)
+	var hubMu sync.Mutex // stands in for the WebSocket hub's lock
+	e.tr.SetOnUpdate(func(Status) {
+		hubMu.Lock()
+		defer hubMu.Unlock()
+		_ = e.tr.Status() // a subscriber may ask for the status
+	})
+	if _, err := e.tr.Start(Config{SatelliteID: e.rs44.ID, TransponderID: e.rs44.Transponders[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { // ticks and a hot swap back and forth
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			e.advance(time.Second)
+			e.tr.Tick()
+			e.tr.Sync()
+		}
+	}()
+	go func() { // browsers (re)connecting: hub lock, then tracker status
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			hubMu.Lock()
+			_ = e.tr.Status()
+			hubMu.Unlock()
+		}
+	}()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 20; i++ {
+			e.advance(time.Second)
+			e.tr.Tick()
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deadlock between status readers and tracker updates")
+	}
+	close(stop)
+	wg.Wait()
+
+	// While a tick holds the tracker on the radio, status is still served.
+	e.tr.mu.Lock()
+	got := make(chan Status, 1)
+	go func() { got <- e.tr.Status() }()
+	select {
+	case st := <-got:
+		if st.State != StateTracking {
+			t.Fatalf("status %+v", st)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Status waited for the tracker lock")
+	}
+	e.tr.mu.Unlock()
 }

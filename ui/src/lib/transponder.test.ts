@@ -32,3 +32,13 @@ describe('doppler', () => {
     expect(up * (1 + 7 / 299_792.458)).toBeCloseTo(145.9e6, -1);
   });
 });
+
+describe('simplex channels', () => {
+  it('are single-frequency, transmit, and APRS is labelled a digipeater', async () => {
+    const { channelKind, isSingle } = await import('./transponder');
+    const aprs = { name: 'Mode V APRS', type: 'simplex' as const, uplink_low_hz: 145_825_000, downlink_low_hz: 145_825_000, uplink_mode: 'FM', downlink_mode: 'FM' };
+    expect(isSingle(aprs)).toBe(true);
+    expect(tune(aprs)).toEqual({ uplink: 145_825_000, downlink: 145_825_000 });
+    expect(channelKind(aprs)).toMatchObject({ chip: 'APRS', transmit: true });
+  });
+});

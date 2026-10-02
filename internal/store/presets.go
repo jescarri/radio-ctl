@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"sort"
+	"strings"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/preset"
 )
@@ -23,6 +24,24 @@ func TransponderPreset(sat Satellite, t Transponder, downlinkHz uint64) preset.P
 	name := sat.Name
 	if len(sat.Transponders) > 1 {
 		name = sat.Name + " (" + t.Name + ")"
+	}
+	if len(name) > 64 { // both names can be 64 long; the preset name must fit too
+		name = strings.TrimSpace(name[:63]) + ")"
+	}
+	if t.SameBand() {
+		// One receiver out of satellite mode: receive on the downlink and
+		// transmit through the duplex offset.
+		r := &preset.Repeater{OutputHz: down, Shift: "none", ToneMode: "none", Band: t.DownlinkBand()}
+		switch {
+		case up > down:
+			r.Shift, r.OffsetHz = "+", int(up-down)
+		case up < down:
+			r.Shift, r.OffsetHz = "-", int(down-up)
+		}
+		if t.ToneHz != 0 {
+			r.ToneMode, r.ToneHz = "tone", t.ToneHz
+		}
+		return preset.Preset{Name: name, Kind: preset.KindRepeater, Description: sat.Notes, Repeater: r}
 	}
 	return preset.Preset{
 		Name: name, Kind: preset.KindSatellite, Description: sat.Notes,

@@ -15,20 +15,33 @@ import (
 
 // Workability of a transmitter on the IC-910.
 const (
-	Duplex = "duplex" // uplink and downlink both in IC-910 bands, on different bands
-	RXOnly = "rx"     // downlink in an IC-910 band (listen only)
+	Duplex  = "duplex"  // uplink and downlink both in IC-910 bands, on different bands
+	Simplex = "simplex" // single-channel uplink and downlink on the same band (half duplex: ISS APRS)
+	RXOnly  = "rx"      // downlink in an IC-910 band (listen only)
 )
 
-// Workable reports how the IC-910 can use a transmitter: Duplex, RXOnly or "".
+// Workable reports how the IC-910 can use a transmitter: Duplex, Simplex,
+// RXOnly or "".
 func Workable(t store.CatalogTransmitter) string {
 	if t.DownlinkLow == 0 || !rig.InRxRange(t.DownlinkLow) {
 		return ""
 	}
-	if t.UplinkLow != 0 && rig.InRxRange(t.UplinkLow) && bandName(t.UplinkLow) != bandName(t.DownlinkLow) {
-		return Duplex
+	if t.UplinkLow != 0 && rig.InRxRange(t.UplinkLow) {
+		if bandName(t.UplinkLow) != bandName(t.DownlinkLow) {
+			return Duplex
+		}
+		// Same band: one receiver works it half duplex, but only a single
+		// FM-style channel (a same-band linear passband needs two receivers).
+		single := (t.UplinkHigh == 0 || t.UplinkHigh == t.UplinkLow) && (t.DownlinkHigh == 0 || t.DownlinkHigh == t.DownlinkLow)
+		if single && radioMode(t.Mode) == "FM" {
+			return Simplex
+		}
 	}
 	return RXOnly
 }
+
+// Transmits reports whether a workability lets the IC-910 transmit.
+func Transmits(w string) bool { return w == Duplex || w == Simplex }
 
 // Bands are the amateur bands the catalog can be filtered by.
 var Bands = []struct {
@@ -180,7 +193,8 @@ func opposite(mode string) string {
 // ToTransponder converts a duplex-workable transmitter into an IC-910
 // transponder. The downlink drift SatNOGS records (in ppb) is applied.
 func ToTransponder(t store.CatalogTransmitter) (store.Transponder, error) {
-	if Workable(t) != Duplex {
+	w := Workable(t)
+	if !Transmits(w) {
 		return store.Transponder{}, fmt.Errorf("not workable on the IC-910 (needs uplink and downlink on two of 2 m, 70 cm, 23 cm)")
 	}
 	down := radioMode(t.Mode)
@@ -217,6 +231,8 @@ func ToTransponder(t store.CatalogTransmitter) (store.Transponder, error) {
 				tp.UplinkMode = opposite(down)
 			}
 		}
+	} else if w == Simplex {
+		tp.Type, tp.UplinkMode, tp.DownlinkMode = store.TypeSimplex, "FM", "FM"
 	} else {
 		tp.Type = store.TypeFM
 		tp.UplinkMode = radioMode(t.UplinkMode)
@@ -281,8 +297,19 @@ func ToSatellite(c store.CatalogSatellite) (sat store.Satellite, skipped []strin
 		sat.Notes += "; also " + strings.Join(aka, ", ")
 	}
 	used := map[string]bool{}
-	for _, t := range c.Transmitters {
-		if Workable(t) != Duplex {
+	// Cross-band channels first, then same-band (half-duplex) ones.
+	transmit := slices.Clone(c.Transmitters)
+	slices.SortStableFunc(transmit, func(a, b store.CatalogTransmitter) int {
+		same := func(t store.CatalogTransmitter) int {
+			if Workable(t) == Simplex {
+				return 1
+			}
+			return 0
+		}
+		return same(a) - same(b)
+	})
+	for _, t := range transmit {
+		if !Transmits(Workable(t)) {
 			continue
 		}
 		if !t.Alive || t.Status != "active" {
@@ -304,6 +331,9 @@ func ToSatellite(c store.CatalogSatellite) (sat store.Satellite, skipped []strin
 	// in the duplex setup, so switching to them needs no band swap.
 	rxFor := map[uint64]string{} // band (100 MHz) -> receiver
 	for _, tp := range sat.Transponders {
+		if tp.SameBand() {
+			continue
+		}
 		down := "Main"
 		if tp.UplinkBand == "Main" {
 			down = "Sub"
@@ -329,6 +359,13 @@ func ToSatellite(c store.CatalogSatellite) (sat store.Satellite, skipped []strin
 		}
 		return cmp.Compare(a.DownlinkLow, b.DownlinkLow)
 	})
+	for i := range sat.Transponders {
+		if tp := &sat.Transponders[i]; tp.SameBand() {
+			if rx, ok := rxFor[tp.DownlinkLowHz/100_000_000]; ok && rx == "Sub" {
+				tp.UplinkBand = "Main" // the receiver on Sub works it
+			}
+		}
+	}
 	// A listen-only channel on a frequency and mode already covered (the
 	// ISS lists 145.800 FM for crew R1, crew R2+3 and SSTV) adds nothing.
 	heard := map[string]bool{}
