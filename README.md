@@ -1,93 +1,120 @@
 # radio-ctl
 
+A modern control daemon for the **ICOM IC-910(H)** (2 m / 70 cm / 23 cm) over CI-V CAT.
+One binary gives you:
 
+- a **Hamlib-compatible `rigctld`** (TCP `:4532`) — Gpredict, WSJT-X, fldigi, CQRLOG,
+  `rigctl -m 2`, … work unchanged. Its behaviour is verified byte-for-byte against
+  upstream Hamlib's own `rigctld -m 3044`, both on the real radio (read-only) and on
+  an emulator (writes);
+- a **REST + WebSocket API** and a **web console** (`:8080`) that looks like the IC-910
+  front panel, in dark and light themes, with keyboard frequency entry and live push of
+  every change, including tuning on the radio's own front panel;
+- **repeater, satellite and simplex consoles** backed by SQLite with YAML
+  export/import; applying one sets up the radio in a single call;
+- **satellite tracking**: the SatNOGS catalog with an IC-910 filter, CelesTrak orbital
+  elements, pass prediction for your station, and a Doppler tracker that steers the
+  radio through a pass — with a map, sky plot and the radio's frequencies live in the
+  web console.
 
-## Getting started
+**Transmit safety:** radio-ctl never keys the transmitter unless started with
+`--allow-transmit`. PTT, CW and VOX-on are refused in the rig layer *and* again in the
+transport. `--read-only` refuses every CI-V frame that is not a pure query.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Quick start
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+```bash
+make build                                   # bin/radio-ctl, rigctl-golang, rigctl-live, civ-guard
 
-## Add your files
+# Emulator (no radio):
+./bin/radio-ctl --fake-rig
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+# Real radio (receive-side control; transmit refused):
+./bin/radio-ctl --device /dev/ttyUSB0 --baud 19200
+
+# Look without touching anything:
+./bin/radio-ctl --device /dev/ttyUSB0 --read-only
+```
+
+Then:
+
+```bash
+rigctl -m 2 -r localhost:4532 f m l STRENGTH       # Hamlib's own client
+./bin/rigctl-golang F 145500000 M USB f m           # bundled rigctl-style client
+curl -s localhost:8080/api/v1/state | jq            # REST
+xdg-open http://localhost:8080/                     # browser console
+curl -s -X POST localhost:8080/api/v1/presets/SO-50/apply   # satellite setup in one call
+```
+
+Guides: **[docs/USAGE.md](docs/USAGE.md)** (flags, API, presets, clients) ·
+[docs/COMMANDS.md](docs/COMMANDS.md) (rigctld ↔ CI-V mapping, parity notes) ·
+[docs/COMMISSIONING.md](docs/COMMISSIONING.md) (what this radio actually supports) ·
+[docs/DESIGN.md](docs/DESIGN.md) (architecture).
+
+## Architecture
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.identitylabs.mx/ai/radio-ctl.git
-git branch -M master
-git push -uf origin master
+ Gpredict / WSJT-X / rigctl -m 2          browser console, scripts
+            │ rigctld TCP :4532                  │ REST + WebSocket :8080
+   ┌────────▼─────────┐                 ┌────────▼─────────┐
+   │ internal/rigctld │                 │   internal/api   │──── internal/preset
+   │ (Hamlib parser,  │                 │ (REST, WS events │
+   │  ERP, RPRT)      │                 │  + WS RPC)       │
+   └────────┬─────────┘                 └────────┬─────────┘
+            └──────────────┬─────────────────────┘
+                   ┌───────▼────────┐  one operation lock = rigctld's global mutex
+                   │   internal/rig │  Hamlib icom-backend semantics, VFO targeting,
+                   │ (state engine) │  state cache, event bus, transmit interlock
+                   └───────┬────────┘
+                   ┌───────▼────────┐  echo discard, reply matching, ACK/NAK frames,
+                   │internal/transport│ async (front-panel) routing, retry, guards
+                   └───────┬────────┘
+                       /dev/ttyUSB0 (CI-V 19200 8N1, addr 0x60)  — or FakeRig emulator
 ```
 
-## Integrate with your tools
+| Package / command | Role |
+|---|---|
+| `internal/civ` | CI-V framing, BCD codecs, command constants, read-only/transmit frame classification |
+| `internal/transport` | `Link` (Hamlib `icom_one_transaction` semantics), `Serial`, guards, pty helper, `FakeRig` emulator |
+| `internal/rig` | IC-910 model: every operation encoded exactly like Hamlib's icom backend; cache + events |
+| `internal/rigctld` | Port of Hamlib `rigctl_parse.c`/`rigctld.c`: stream parser, command table, ERP, handshake |
+| `internal/api` | REST + WebSocket |
+| `internal/store` | SQLite catalog (satellites/transponders, repeaters, simplex, settings), YAML export/import |
+| `internal/preset` | Applies repeater / satellite / simplex presets to the rig |
+| `internal/orbit` | SGP4 look angles, passes, ground tracks, footprints, Doppler, grid locators |
+| `internal/satdb` | SatNOGS DB / CelesTrak mirror and sync; catalog filters; SatNOGS → IC-910 transponders |
+| `internal/tracker` | Doppler tracker: steers the downlink/uplink through a pass, follows the operator's tuning |
+| `internal/rigctlclient` | rigctld client with reliable framing (used by the CLIs) |
+| `cmd/radio-ctl` | The daemon |
+| `cmd/rigctl-golang` | rigctl-compatible CLI |
+| `cmd/rigctl-live` | Interactive console: rigctld commands + live WebSocket view |
+| `cmd/civ-guard` | Read-only CI-V firewall (pty proxy) for safe live testing of any CAT client |
+| `ui/` | Web console source (Svelte 5 + Vite) |
+| `web/` | Embeds the built console (`web/dist`) |
 
-* [Set up project integrations](https://gitlab.identitylabs.mx/ai/radio-ctl/-/settings/integrations)
+## Testing
 
-## Collaborate with your team
+```bash
+make test        # go test -race ./...  (unit + integration, emulator only)
+make conformance # upstream Hamlib oracle tests (needs rigctld/rigctl from Hamlib installed)
+make ui-test     # web console: svelte-check + Vitest + Playwright (fake-rig daemon, SatNOGS/CelesTrak fixtures)
+```
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+- **Unit:** CI-V codecs, frame classification, link semantics (echo, NAK frames,
+  collisions, stale replies, retries), every CI-V encoding.
+- **Integration:** rigctld / REST / WebSocket / CLIs / presets / daemon end-to-end over
+  the byte-level `FakeRig`, which mirrors this radio's probed behaviour (including the
+  commands it NAKs).
+- **Conformance:** a transcript captured from upstream `rigctld` on the live IC-910 is
+  replayed byte-for-byte; upstream `rigctld -m 3044` is run against a second emulator
+  over a pty and every response *and* every CI-V write is compared; Hamlib's
+  `rigctl -m 2` drives radio-ctl through the real netrigctl handshake.
 
-## Test and Deploy
+## Status
 
-Use the built-in continuous integration in GitLab.
-
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Implements docs/PLAN.md phases 1–3, the web console, the SQLite catalog and satellite
+tracking (phase 5). API authentication is planned. Deliberate differences from
+upstream (e.g. not clobbering VOX delay on `set_mode`, the transmit interlock) are listed
+in [docs/COMMANDS.md](docs/COMMANDS.md#rigctld-parity-and-deliberate-deviations).
+Hardware limits found during commissioning (no CAT RIT offset, no SWR/ALC meters, no
+DCS, …) are in [docs/COMMISSIONING.md](docs/COMMISSIONING.md).

@@ -1,5 +1,14 @@
 # IC-910 CAT Control — Go API + rigctld + Web UI Plan
 
+> **2026-09-29 corrections (parity audit against Hamlib source and the live radio).**
+> Some statements below were wrong and are superseded by docs/COMMANDS.md and
+> docs/COMMISSIONING.md: successful get-commands are *not* followed by `RPRT 0`
+> (§1.5); Hamlib 4.x also uses `RPRT` (no `OK`/`ERR` legacy format exists, so
+> `--legacy-responses` was removed); on this IC-910 the RIT offset (`0x21`), meters
+> other than S/squelch, DCS and antenna select are not available over CAT (D1, D6, D7,
+> D9 are therefore limited to what the radio supports).
+
+
 Goal: a Go server that controls an ICOM IC-910(H) via CAT with full feature parity
 to `rigctl`, plus the features `rigctl`/Hamlib cannot reach, exposed through three
 surfaces:
@@ -298,6 +307,18 @@ radio-ctrl/
     field use; dark theme matching the LCD aesthetic.
 19. Offline tolerance: service worker caches last-known state; STALE banner on
     WS drop; reconnect resync (ties to 17).
+
+### Phase 5 — Satellite tracking (done)
+20. SatNOGS DB catalog and CelesTrak element sets mirrored into SQLite with background
+    sync (`internal/satdb`); catalog filters incl. an IC-910 duplex filter; one-click
+    import into the operating catalog.
+21. SGP4 pass prediction, look angles, ground tracks and footprints (`internal/orbit`),
+    validated against the Vallado reference implementation.
+22. Doppler tracker (`internal/tracker`): AOS pre-positioning, operator-following on the
+    downlink, pause on foreign uplink changes, stop at LOS, simulation under
+    `--read-only`; never touches PTT.
+23. Tracking page: world map, sky plot, IC-910-style frequency display, pass list,
+    station from browser location / grid / map.
 
 ## 5. Testing strategy
 - **Unit:** frame codec BCD round-trips, ACK/NAK, mode/level byte maps — table-driven, pure Go.
