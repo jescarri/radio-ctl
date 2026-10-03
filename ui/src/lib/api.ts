@@ -2,8 +2,9 @@
 // ApiError carrying the server's message and Hamlib code (e.g. ERJCTED when
 // the radio or the transmit interlock refused a command).
 import type {
-  ApplyResult, CatalogEntry, CatalogFilter, CatalogStatus, ImportResult, Info, OrbitInfo, PassesResponse, Position,
-  RadioState, Repeater, Satellite, Simplex, Station, TLE, TrackingStatus, TrackResponse, Transponder,
+  ApplyResult, AudioState, AudioStatus, CatalogEntry, CatalogFilter, CatalogStatus, ImportResult, Info, OrbitInfo, PassesResponse, Position,
+  RadioState, Repeater, Satellite, Simplex, Station, TLE, TrackingStatus, TrackResponse, Transponder, TXState,
+  APRSMessage, APRSPosition, APRSStation, TNCFrame, TNCSession, TNCStatus,
 } from './types';
 
 export class ApiError extends Error {
@@ -50,6 +51,34 @@ export class Api {
   put = <T>(p: string, b: unknown) => this.request<T>('PUT', p, b);
   post = <T>(p: string, b?: unknown) => this.request<T>('POST', p, b ?? {});
   del = <T>(p: string) => this.request<T>('DELETE', p);
+
+  // Audio and transmit (ADR-0002)
+  audio = () => this.get<AudioState>('/api/v1/audio');
+  setGate = (band: 'main' | 'sub', mode: 'auto' | 'open') => this.put<AudioStatus>(`/api/v1/audio/gate/${band}`, { mode });
+  audioOffer = (sdp: string) =>
+    this.post<{ id: string; sdp: string; location: string }>('/api/v1/audio/session', { sdp });
+  audioHangup = (id: string) => this.del(`/api/v1/audio/session/${id}`);
+  tx = () => this.get<TXState>('/api/v1/tx');
+  putTX = (v: { enabled?: boolean; tnc_enabled?: boolean; callsign?: string }) => this.put<TXState>('/api/v1/tx', v);
+
+  // TNC / APRS (ADR-0001)
+  tnc = () => this.get<TNCStatus>('/api/v1/tnc');
+  putTNC = (v: { enabled?: boolean; profile?: string; main_hz?: number; sub_hz?: number }) => this.put<TNCStatus>('/api/v1/tnc', v);
+  tncTune = () => this.post<TNCStatus>('/api/v1/tnc/tune');
+  tncLog = () => this.get<{ lines: string[] }>('/api/v1/tnc/log');
+  tncFrames = (since = 0, limit = 500) => this.get<{ frames: TNCFrame[] }>(`/api/v1/tnc/frames?since=${since}&limit=${limit}`);
+  tncBeacon = (comment: string, symbol?: string) => this.post<TNCFrame>('/api/v1/tnc/beacon', { comment, symbol });
+  tncSessions = () => this.get<{ sessions: TNCSession[] }>('/api/v1/tnc/sessions');
+  tncConnect = (remote: string, via: string[]) => this.post<TNCSession>('/api/v1/tnc/sessions', { remote, via });
+  tncSessionSend = (remote: string, text: string) => this.post(`/api/v1/tnc/sessions/${encodeURIComponent(remote)}/send`, { text });
+  tncDisconnect = (remote: string) => this.post(`/api/v1/tnc/sessions/${encodeURIComponent(remote)}/disconnect`);
+  tncCloseSession = (remote: string) => this.del(`/api/v1/tnc/sessions/${encodeURIComponent(remote)}`);
+  aprsStations = (since = '24h') => this.get<{ stations: APRSStation[] }>(`/api/v1/aprs/stations?since=${since}`);
+  aprsStation = (call: string, track = '24h') =>
+    this.get<{ station: APRSStation; track: APRSPosition[] }>(`/api/v1/aprs/stations/${encodeURIComponent(call)}?track=${track}`);
+  aprsMessages = () => this.get<{ messages: APRSMessage[]; callsign: string }>('/api/v1/aprs/messages');
+  aprsSend = (to: string, text: string) => this.post<APRSMessage>('/api/v1/aprs/messages', { to, text });
+  aprsCancel = (id: number) => this.del<APRSMessage>(`/api/v1/aprs/messages/${id}`);
 
   // Radio
   info = () => this.get<Info>('/api/v1/info');

@@ -6,6 +6,21 @@
   [ADR-0002 Audio streaming](0002-audio-streaming-webrtc.md),
   [IC-910H audio interface](../hardware/ic910-audio-interface.md)
 
+## Implementation status (2026-10-02): plumbing in place, recorder not yet
+
+Ready for `internal/recorder`:
+- **Source:** `hub.Subscribe("recorder", 1000, true)` gives a bounded tap (10 s at
+  depth 1000) of raw, ungated blocks. `Block.RX` holds MAIN/SUB interleaved; `Block.TX`
+  holds the mono DATA IN audio of the latest playback period (channel 3). `Block.Seq`
+  gaps mark overruns, `Tap.Dropped()` counts them, and the hub never blocks on the tap.
+- **Squelch for band monitors:** `band_squelch` events on the `rig.Bus` (`VFO` =
+  Main/Sub, `On`, `Source` = software|ftdi), and `Block.Open` per band. Satellite mode
+  is in `audio.Status.SatMode`, for auto-pausing monitors.
+- **PTT intervals:** `ptt` and `tx` (arbiter grant/release) events on the bus.
+
+Not yet: the recorder itself (FLAC/WAV writers, `.partial` recovery, rotation,
+retention), the pass scheduler, the migrations, the API and the UI.
+
 ## Context
 
 We want to record radio audio:

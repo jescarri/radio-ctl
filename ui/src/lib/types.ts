@@ -52,7 +52,9 @@ export interface Info {
 export interface RadioEvent {
   kind:
     | 'freq' | 'mode' | 'vfo' | 'ptt' | 'squelch' | 'meter' | 'level' | 'func' | 'split'
-    | 'repeater' | 'tone' | 'memory' | 'satellite' | 'preset' | 'catalog' | 'state';
+    | 'repeater' | 'tone' | 'memory' | 'satellite' | 'preset' | 'catalog' | 'state'
+    | 'band_squelch' | 'tx'
+    | 'tnc.frame' | 'tnc.state' | 'tnc.session' | 'aprs.station' | 'aprs.message';
   vfo?: string;
   hz?: number;
   mode?: string;
@@ -61,7 +63,65 @@ export interface RadioEvent {
   value?: number;
   on?: boolean;
   text?: string;
-  source?: 'cat' | 'radio';
+  source?: 'cat' | 'radio' | 'arbiter' | 'software' | 'ftdi';
+  /** TNC/APRS payload (frame, station, message, session, status). */
+  data?: unknown;
+}
+
+/** One meter reading (audio.Level). */
+export interface AudioLevel {
+  rms_dbfs: number;
+  peak_dbfs: number;
+  clip: boolean;
+}
+
+/** One receiver in the audio hub status. */
+export interface AudioBand {
+  band: 'main' | 'sub';
+  squelch_open: boolean;
+  gate_open: boolean;
+  override: 'auto' | 'open';
+  level: AudioLevel;
+  hiss_dbfs?: number;
+  mode?: string;
+}
+
+/** GET /api/v1/audio .status, and the ~10 Hz "audio" WebSocket push. */
+export interface AudioStatus {
+  running: boolean;
+  error?: string;
+  backend: string;
+  capture: string;
+  playback?: string;
+  tx_audio: boolean;
+  squelch_source: 'software' | 'ftdi' | 'off';
+  sat_mode: boolean;
+  bands: [AudioBand, AudioBand];
+  tx: { source?: string; level: AudioLevel; running: boolean; error?: string };
+  blocks: number;
+  restarts: number;
+}
+
+export interface AudioState {
+  enabled: boolean;
+  webrtc?: boolean;
+  status?: AudioStatus;
+}
+
+/** GET /api/v1/tx: the TX arbiter. */
+export interface TXState {
+  available: boolean;
+  allow_transmit: boolean;
+  enabled?: boolean;
+  tnc_enabled?: boolean;
+  callsign?: string;
+  tx_audio?: boolean;
+  lease?: { owner: string; kind: 'voice' | 'tnc'; since: string; expires: string };
+  ready?: boolean;
+  blocked?: string;
+  last_denial?: string;
+  voice_tot_s?: number;
+  data_tot_s?: number;
 }
 
 /** beacon: receive only (beacon, telemetry) — one downlink, no uplink.
@@ -360,4 +420,146 @@ export interface TrackingStatus {
   last_error?: string;
   started?: string;
   updated?: string;
+}
+
+// --- TNC / APRS (ADR-0001) ---------------------------------------------------
+
+export interface TNCChannel {
+  enabled: boolean;
+  modem: number;
+}
+
+export interface TNCProfile {
+  name: string;
+  description: string;
+  channels: [TNCChannel, TNCChannel];
+  path: string[] | null;
+  txdelay: number;
+  txtail: number;
+  satellite?: boolean;
+  default: TNCFrequencies;
+}
+
+export interface TNCFrequencies {
+  main_hz: number;
+  sub_hz: number;
+}
+
+export interface TNCLevel {
+  level: number;
+  mark?: number;
+  space?: number;
+  from?: string;
+  updated?: string;
+}
+
+/** GET /api/v1/tnc */
+export interface TNCStatus {
+  available: boolean;
+  enabled: boolean;
+  state: 'stopped' | 'starting' | 'running' | 'restarting' | 'failed';
+  message?: string;
+  pid?: number;
+  starts: number;
+  profile: string;
+  callsign?: string;
+  agw: boolean;
+  version?: string;
+  levels: [TNCLevel, TNCLevel];
+  tx_audio: string;
+  tx_blocked?: string;
+  heard: number;
+  sent: number;
+  profiles: TNCProfile[];
+  frequencies: TNCFrequencies;
+  profile_frequencies: Record<string, TNCFrequencies>;
+  /** What is wrong with the radio for the running profile (empty = ready). */
+  radio?: string[];
+}
+
+export interface APRSPacket {
+  src: string;
+  dst: string;
+  path?: string[];
+  raw: string;
+  type: string;
+  position?: { lat: number; lon: number; ambiguity?: number };
+  symbol_table?: string;
+  symbol_code?: string;
+  comment?: string;
+  status?: string;
+  object?: string;
+  message?: { addressee: string; kind: string; text?: string; id?: string };
+  error?: string;
+}
+
+/** One monitor frame (tnc.frame events). */
+export interface TNCFrame {
+  id: number;
+  t: string;
+  channel: number;
+  dir: 'rx' | 'tx';
+  kind: string;
+  text: string;
+  aprs?: APRSPacket;
+  error?: string;
+}
+
+export interface APRSStation {
+  call: string;
+  last_heard: string;
+  first_heard: string;
+  packets: number;
+  channel: number;
+  via?: string;
+  path?: string;
+  type: string;
+  lat?: number;
+  lon?: number;
+  symbol?: string;
+  course?: number;
+  speed_kmh?: number;
+  altitude_m?: number;
+  comment?: string;
+  status?: string;
+  weather?: Record<string, number>;
+  owner?: string;
+  killed?: boolean;
+  last_raw?: string;
+}
+
+export interface APRSPosition {
+  t: string;
+  lat: number;
+  lon: number;
+}
+
+export interface APRSMessage {
+  id: number;
+  t: string;
+  direction: 'in' | 'out';
+  src: string;
+  dst: string;
+  text: string;
+  msgid?: string;
+  kind: string;
+  state: 'queued' | 'sent' | 'acked' | 'rejected' | 'failed' | 'received';
+  tries: number;
+  reason?: string;
+  channel: number;
+}
+
+export interface SessionLine {
+  t: string;
+  dir: 'in' | 'out' | 'sys';
+  text: string;
+}
+
+export interface TNCSession {
+  remote: string;
+  via?: string[];
+  state: 'connecting' | 'connected' | 'disconnected';
+  incoming: boolean;
+  since: string;
+  lines?: SessionLine[];
 }

@@ -217,9 +217,10 @@ test('RS-44 channels: switch from the SSB transponder to the CW beacon while tra
   const sub = (await (await page.request.get('/api/v1/freq?vfo=Sub')).json()).hz;
   expect(before.uplink_hz).toBe(sub);
 
-  // Key "2": the CW beacon. The radio's downlink receiver follows at once;
-  // the uplink receiver is left alone and nothing is transmitted.
-  await page.keyboard.press('2');
+  // "]": the next channel, the CW beacon. The radio's downlink receiver
+  // follows at once; the uplink receiver is left alone and nothing is
+  // transmitted. (Digits belong to the front panel's frequency entry.)
+  await page.keyboard.press(']');
   await expect(page.getByTestId('channel-2')).toContainText('● LIVE');
   await expect(page.getByRole('status').filter({ hasText: 'Listening to Mode U - Beacon' })).toBeVisible();
   await expect(page.getByTestId('rx-only')).toBeVisible();
@@ -287,4 +288,24 @@ test('a hand-edited satellite is offered the channels SatNOGS has', async ({ pag
   await expect(offer).toHaveCount(0);
   const after = await (await page.request.get(`/api/v1/satellites/${rs.id}`)).json();
   expect(after.source).toBe('satnogs');
+});
+
+// Tracking page order: satellite, channels, tone, the shared radio panel
+// (once — no second radio display), then the tracker's Doppler card and the rest.
+test('tracking page order: satellite, channels, tone, radio, the rest', async ({ page }) => {
+  await ready(page);
+  await open(page, 'tracking');
+  await page.getByTestId('track-satellite').selectOption({ label: 'SO-50' });
+  await expect(page.getByRole('region', { name: 'IC-910 front panel' })).toHaveCount(1);
+  await expect(page.getByTestId('lcd')).toHaveCount(1);
+  const y = async (l: ReturnType<typeof page.getByTestId>) => (await l.boundingBox())!.y;
+  const order = [
+    await y(page.getByTestId('track-satellite')),
+    await y(page.getByTestId('channels')),
+    await y(page.getByTestId('tone-panel')),
+    await y(page.getByTestId('lcd')),
+    await y(page.getByTestId('freq-panel')),
+    await y(page.getByTestId('pass-list')),
+  ];
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
 });

@@ -95,9 +95,61 @@ The keystone interfaces below replaced the original `rig.Command` sketch after t
 - `internal/rigctld` — port of `rigctl_parse.c`/`rigctld.c` (stream parser, `test_list`
   table, handlers, ERP, handshake, password, VFO mode).
 - `internal/api`, `internal/preset`, `internal/rigctlclient`, `web/` — modern surfaces.
+- `internal/audio` — the audio hub (ADR-0002). A `Source` captures 48 kHz stereo in
+  10 ms blocks (L = MAIN, R = SUB). Backends: pure-Go `yobert/alsa` ioctls,
+  `arecord`/`aplay`, or `FakeSource`. Each block fans out to bounded `Tap`s that never
+  block the card: Direwolf UDP, WebRTC, and the recorder (`withTX` adds the DATA IN
+  audio). Per-band gates come from the software squelch or the FTDI lines, and are
+  bypassed in satellite mode. The `Player` feeds Line-Out L from one `TXSource`
+  (`VoiceSource`, `LoopbackSource`) or silence; `Release` drains before unkey.
+- `internal/txarb` — the TX arbiter. It holds one lease (voice or TNC) and checks it
+  against `--allow-transmit`, the operator switch, the callsign and TNC mode. It runs
+  the dead-man and TOT timers. Key order: PTT on → gate. Unkey order: drain → gate →
+  PTT off → read back. It installs `rig.SetPTTInterlock`, so every other PTT path is
+  refused during a lease.
+- `internal/rtc` — Pion WebRTC sessions: main/sub tracks, the mic and the `ptt` data
+  channel. Codec is PCMU, with one ICE UDP port.
+- `internal/ax25` — AX.25 frame codec (addresses with H bits, control field, TNC2 text).
+- `internal/aprs` — APRS parser (positions, compressed, Mic-E, objects, items, status,
+  messages/acks, weather, telemetry, NMEA, third-party) and builders; `decode_aprs` is the
+  test oracle.
+- `internal/tnc` — the Direwolf TNC (ADR-0001). It renders the profile into a
+  `direwolf.conf` that has **no PTT line**, supervises the process, and runs the AGW client
+  (`tnc/agw`). On top of that it keeps the station database, messaging (retries, acks,
+  dedup) and connected sessions. Direwolf's TX audio arrives over a FIFO (ALSA `file`
+  plugin). The keyer asks the arbiter to key when audio appears and to unkey once it has
+  played.
+- `internal/transport/modem.go` — FTDI squelch lines (TIOCMGET/TIOCMIWAIT; no CI-V
+  traffic, RTS/DTR untouched).
 
 ## Testing rules
 - Tests never open /dev/ttyUSB0. They use `FakeRig` (in-memory or over a pty).
 - Live validation is read-only and goes through `civ-guard`; never send PTT/transmit
   commands to the real radio.
 - `go build ./...`, `go vet ./...` and `go test -race ./...` must pass.
+- Direwolf must never get a PTT configuration (`TestRenderHasNoPTT`). A Hamlib `PTT RIG 2
+  host:port` was tried, and Direwolf 1.7 / Hamlib 4.6 used `localhost:4532` instead,
+  reaching a live daemon. Integration tests (`internal/tnc/direwolf_test.go`, real
+  Direwolf, FakeRig) also assert that Direwolf talked to no rigctld.
+- Audio and arbiter tests use `FakeSource`/`NullSink` and FakeRig. The hardware test
+  (`-tags hardware`, `RADIO_CTL_AUDIO_DEV=hw:CARD=CODEC`) only *captures* from a real card.
+
+## Web console UI constraints
+- **The radio panel is shown only on the tabs where the radio is operated**
+  (receive/transmit): Radio, Tracking and TNC. Configuration tabs (Repeaters,
+  Satellites, Settings) have no radio panel and no PTT. There is one front panel
+  (`ui/src/components/radio/FrontPanel.svelte`: keys, LCD, dials, knobs, memory, the
+  keyboard map in `ui/src/lib/keyboard.ts`), owned by the app shell (`App.svelte`,
+  `OPERATING`). The shell shows it at the top of those tabs; a tab that needs it elsewhere
+  receives it as the `radioPanel` snippet and places it — it never re-implements, trims
+  or duplicates the radio display. The audio bar stays on every tab (listening survives
+  tab changes), but offers PTT only on the operating tabs. Tabs add only their own views (the Tracking page's Doppler table, not
+  a second radio LCD).
+- Tracking page order: satellite selection, channel selection, uplink tone, the radio
+  panel, then everything else (Doppler/passband tuner, map, sky plot, passes).
+- Front-panel keyboard shortcuts are global and mean the same on every tab. A tab's own
+  shortcuts must not reuse them (digits, arrows, `Tab`, `M N D T S X`, `PgUp/PgDn`,
+  `Enter/Esc/Backspace`, `?`); widgets that need such keys handle them only while
+  focused and stop propagation (e.g. the channel cards).
+- Covered by the e2e tests "the front panel is on the operating tabs only, and works the same there"
+  and "tracking page order: satellite, channels, tone, radio, the rest".

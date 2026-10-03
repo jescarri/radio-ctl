@@ -20,13 +20,18 @@
   const mhz = (lo: number, hi?: number) => (hi && hi !== lo ? `${formatMHz(lo, 3)}–${formatMHz(hi, 3)}` : formatMHz(lo, 3));
   let cards = $state<HTMLButtonElement[]>([]);
 
+  // Keys on a focused card pick channels and stop here, so they don't also
+  // reach the front panel (arrows tune, digits enter a frequency there).
   function key(e: KeyboardEvent, i: number) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
     const n = sat.transponders.length;
     let j = -1;
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % n;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i - 1 + n) % n;
+    if (/^[1-9]$/.test(e.key) && Number(e.key) <= n) j = Number(e.key) - 1;
     if (j < 0) return;
     e.preventDefault();
+    e.stopPropagation();
     cards[j]?.focus();
     onpick(sat.transponders[j]);
   }
@@ -47,7 +52,7 @@
       onclick={() => onpick(tp)}
       onkeydown={(e) => key(e, i)}
       data-testid="channel-{i + 1}"
-      title="{k.label}{i < 9 ? ` — press ${i + 1}` : ''}"
+      title="{k.label}{i < 9 ? ` — key ${i + 1} with the cards focused` : ''}"
     >
       <span class="top">
         {#if i < 9}<kbd>{i + 1}</kbd>{/if}

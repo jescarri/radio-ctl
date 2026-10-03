@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatFreq, formatMHz } from '../../lib/freq';
+  import { formatMHz } from '../../lib/freq';
   import { clock, compass, shift } from '../../lib/geo';
   import { dopplerDown, dopplerUp, downlinkRange, isBeacon, isLinear, isSimplex, isSingle, tune } from '../../lib/transponder';
   import type { Look, Pass, Transponder, TrackingStatus } from '../../lib/types';
@@ -86,45 +86,48 @@
   }
 </script>
 
-<div class="lcd" data-testid="freq-panel">
+<!-- The radio itself is the shared front panel above; this is only what the
+     tracker adds: satellite-frame frequencies and the Doppler applied. -->
+<div class="doppler" data-testid="freq-panel">
   {#if tp && v}
-    <div class="row">
-      <div class="tags">
-        <span class="role">DOWNLINK</span>
-        <span class="tag">{downBand.toUpperCase()}</span>
-        <span class="tag seg14">{tp.downlink_mode}</span>
-        <span class="tag">RX</span>
-      </div>
-      <div class="freq" data-testid="downlink-freq" aria-label="Downlink {formatMHz(v.down, 5)} MHz">{formatFreq(v.down)}</div>
-      <div class="meta">
-        <span class="shift">Doppler {shift(v.down - v.downSat)}</span>
-        <span class="dim">sat {formatMHz(v.downSat, 5)}</span>
-      </div>
-    </div>
-    {#if isBeacon(tp)}
-      <div class="row rxonly" data-testid="rx-only">
-        <div class="tags"><span class="role">UPLINK</span><span class="tag">RX ONLY</span></div>
-        <div class="noup">— receive only: nothing is transmitted on this channel —</div>
-      </div>
-    {:else}
-    <div class="row">
-      <div class="tags">
-        <span class="role">UPLINK</span>
-        <span class="tag">{upBand.toUpperCase()}</span>
-        <span class="tag seg14">{tp.uplink_mode}</span>
-        <span class="tag">TX</span>
-        {#if tp.tone_hz}<span class="tag tonetag" data-testid="tone-tag">TONE {tp.tone_hz.toFixed(1)}</span>
-        {:else if tp.uplink_mode === 'FM' && tp.tone_source !== 'satnogs'}<span class="tag tonetag unknown">TONE ?</span>{/if}
-        {#if tp.type === 'linear_inverting'}<span class="tag">INV</span>{/if}
-        {#if isSimplex(tp)}<span class="tag" title="Half duplex on one receiver: the uplink is the duplex offset">DUP</span>{/if}
-      </div>
-      <div class="freq" data-testid="uplink-freq" aria-label="Uplink {formatMHz(v.up, 5)} MHz">{formatFreq(v.up)}</div>
-      <div class="meta">
-        <span class="shift">Doppler {shift(v.up - v.upSat)}</span>
-        <span class="dim">sat {formatMHz(v.upSat, 5)}</span>
-      </div>
-    </div>
-    {/if}
+    <table class="dtab">
+      <thead>
+        <tr><th></th><th>Band</th><th>Mode</th><th>Radio (Doppler corrected)</th><th>Satellite</th><th>Doppler</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">DOWNLINK <span class="tag">RX</span></th>
+          <td><span class="tag">{downBand.toUpperCase()}</span></td>
+          <td class="mono">{tp.downlink_mode}</td>
+          <td class="mono f" data-testid="downlink-freq" aria-label="Downlink {formatMHz(v.down, 5)} MHz">{formatMHz(v.down, 5)}</td>
+          <td class="mono dim">{formatMHz(v.downSat, 5)}</td>
+          <td class="mono">Doppler {shift(v.down - v.downSat)}</td>
+        </tr>
+        {#if isBeacon(tp)}
+          <tr data-testid="rx-only">
+            <th scope="row">UPLINK <span class="tag">RX ONLY</span></th>
+            <td colspan="5" class="dim">receive only: nothing is transmitted on this channel</td>
+          </tr>
+        {:else}
+          <tr>
+            <th scope="row">UPLINK <span class="tag">TX</span></th>
+            <td>
+              <span class="tag">{upBand.toUpperCase()}</span>
+              {#if tp.type === 'linear_inverting'}<span class="tag">INV</span>{/if}
+              {#if isSimplex(tp)}<span class="tag" title="Half duplex on one receiver: the uplink is the duplex offset">DUP</span>{/if}
+            </td>
+            <td class="mono">
+              {tp.uplink_mode}
+              {#if tp.tone_hz}<span class="tag tonetag" data-testid="tone-tag">TONE {tp.tone_hz.toFixed(1)}</span>
+              {:else if tp.uplink_mode === 'FM' && tp.tone_source !== 'satnogs'}<span class="tag unknown">TONE ?</span>{/if}
+            </td>
+            <td class="mono f" data-testid="uplink-freq" aria-label="Uplink {formatMHz(v.up, 5)} MHz">{formatMHz(v.up, 5)}</td>
+            <td class="mono dim">{formatMHz(v.upSat, 5)}</td>
+            <td class="mono">Doppler {shift(v.up - v.upSat)}</td>
+          </tr>
+        {/if}
+      </tbody>
+    </table>
   {:else}
     <div class="empty">Select a satellite with a transponder</div>
   {/if}
@@ -189,88 +192,61 @@
 {/snippet}
 
 <style>
-  .lcd {
-    background: var(--lcd-bg);
-    color: var(--lcd-fg);
-    border: 2px solid var(--lcd-border);
-    border-radius: 8px;
-    padding: 10px 14px;
+  .doppler {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45);
   }
-  .row {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    grid-template-areas: 'tags meta' 'freq meta';
-    column-gap: 12px;
-    align-items: end;
+  .dtab {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
   }
-  .tags {
-    grid-area: tags;
-    display: flex;
-    gap: 6px;
-    align-items: center;
+  .dtab th,
+  .dtab td {
+    text-align: left;
+    padding: 3px 8px;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .dtab thead th {
+    color: var(--dim);
+    font-weight: 600;
     font-size: 11px;
-    font-weight: 700;
+  }
+  .dtab tbody th {
+    font-size: 11px;
     letter-spacing: 0.05em;
   }
-  .role {
-    opacity: 0.8;
-    min-width: 72px;
+  .f {
+    font-weight: 700;
+    font-size: 15px;
   }
   .tag {
     border: 1px solid currentColor;
     border-radius: 3px;
     padding: 0 4px;
-  }
-  .seg14 {
-    font-family: var(--font-seg14);
+    font-size: 10px;
+    font-weight: 700;
+    margin-right: 2px;
   }
   .tonetag {
-    font-size: 13px;
-    padding: 0 6px;
-    background: var(--lcd-fg);
+    background: var(--accent);
+    border-color: var(--accent);
     color: var(--surface);
   }
-  .tonetag.unknown {
-    background: none;
-    color: inherit;
-  }
-  .freq {
-    grid-area: freq;
-    font-family: var(--font-seg);
-    font-weight: 700;
-    font-size: clamp(30px, 4.6vw, 50px);
-    line-height: 1.05;
-    text-shadow: var(--lcd-glow);
-    white-space: nowrap;
-  }
-  .meta {
-    grid-area: meta;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    font-size: 12px;
-    font-weight: 600;
-    white-space: nowrap;
+  .tag.unknown {
+    color: var(--warn);
   }
   .dim {
-    color: var(--lcd-dim);
+    color: var(--dim);
   }
   .strip {
     display: flex;
     flex-wrap: wrap;
     gap: 6px 16px;
-    border-top: 1px solid var(--lcd-dim);
-    padding-top: 6px;
     font-size: 12px;
     font-weight: 600;
-  }
-  .strip b {
-    font-family: var(--font-seg);
-    font-weight: 700;
   }
   .strip b.up {
     text-decoration: underline;
@@ -278,16 +254,9 @@
   .clock {
     margin-left: auto;
   }
-  .noup {
-    grid-area: freq;
-    color: var(--lcd-dim);
-    font-weight: 600;
-    padding: 6px 0;
-  }
   .empty {
-    padding: 24px 0;
-    text-align: center;
-    color: var(--lcd-dim);
+    padding: 12px 0;
+    color: var(--dim);
     font-weight: 600;
   }
   .tuner {

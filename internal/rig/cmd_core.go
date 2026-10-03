@@ -14,7 +14,13 @@ func (r *Rig) CurrentVFO() VFO { return r.st.currentVFO() }
 // A/B select the VFO in the current band, Main/Sub select the band, MainA etc.
 // do both, MEM enters memory mode. In satellite mode A/B are translated to
 // Main/Sub and B is a silent no-op, as upstream.
-func (s *Session) SetVFO(v VFO) error {
+func (s *Session) SetVFO(v VFO) error { return s.selectVFO(v, true) }
+
+// selectVFO selects v; announce publishes the change. onVFO's temporary
+// select-and-restore swaps are not announced: they undo themselves within one
+// operation, and announcing them made the console's MAIN/SUB marker flap on
+// every tracker update.
+func (s *Session) selectVFO(v VFO, announce bool) error {
 	if v == VFOCurr || v == VFORX {
 		return nil
 	}
@@ -53,7 +59,9 @@ func (s *Session) SetVFO(v VFO) error {
 		return err
 	}
 	s.r.st.setCurrent(v)
-	s.r.bus.Publish(Event{Kind: EventVFO, VFO: s.r.st.key(v), Text: v.String(), Source: "cat"})
+	if announce {
+		s.r.bus.Publish(Event{Kind: EventVFO, VFO: s.r.st.key(v), Text: v.String(), Source: "cat"})
+	}
 	return nil
 }
 
@@ -143,12 +151,15 @@ func (s *Session) onVFO(v VFO, fn func(eff VFO) error) error {
 	if v == VFOCurr || v == VFONone || v == cur {
 		return fn(cur)
 	}
-	if err := s.SetVFO(v); err != nil {
+	// With a known current VFO the swap is undone below, so it is quiet;
+	// otherwise v stays selected and that is announced.
+	restore := cur != VFOCurr
+	if err := s.selectVFO(v, !restore); err != nil {
 		return err
 	}
 	err := fn(v)
-	if cur != VFOCurr {
-		if rerr := s.SetVFO(cur); err == nil {
+	if restore {
+		if rerr := s.selectVFO(cur, false); err == nil {
 			err = rerr
 		}
 	}
@@ -329,6 +340,11 @@ func (s *Session) SetPTT(on bool) error {
 	if !s.r.allowTX {
 		return errf(ERJCTED, "set_ptt", "transmit is disabled on this daemon (start with --allow-transmit to enable)")
 	}
+	if g := s.r.pttGate.Load(); g != nil {
+		if err := (*g)(on); err != nil {
+			return err
+		}
+	}
 	b := byte(0)
 	if on {
 		b = 1
@@ -374,6 +390,12 @@ func (s *Session) SendRaw(frame []byte) ([]byte, error) {
 	}
 	if !s.r.allowTX && civ.IsTransmitFrame(frame) {
 		return nil, errf(ERJCTED, "send_cmd", "transmit is disabled on this daemon")
+	}
+	if g := s.r.pttGate.Load(); g != nil && civ.IsTransmitFrame(frame) {
+		on := !(civ.IsPTTWrite(frame) && frame[6] == 0)
+		if err := (*g)(on); err != nil {
+			return nil, err
+		}
 	}
 	rep, err := s.r.tr.Transceive(frame)
 	if err != nil {

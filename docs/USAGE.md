@@ -1,6 +1,6 @@
 # radio-ctl usage
 
-[Run](#running-the-daemon) · [Web console](#web-console) · [Satellite tracking](#satellite-tracking) · [Clients](#connecting-clients) · [Presets](#presets-repeaters-and-satellites) ·
+[Run](#running-the-daemon) · [Web console](#web-console) · [Satellite tracking](#satellite-tracking) · [Audio](#audio-listening-ptt-and-the-tnc-hookup) · [Clients](#connecting-clients) · [Presets](#presets-repeaters-and-satellites) ·
 [REST API](#rest-api) · [WebSocket](#websocket) · [CLI tools](#cli-tools) · [Safety](#safety) ·
 [Troubleshooting](#troubleshooting)
 
@@ -39,6 +39,29 @@ like Hamlib does, reads everything else it can, and prints `radio online`.
 Both listeners bind all interfaces by default; on a shared network use
 `--rigctld-addr 127.0.0.1:4532 --api-addr 127.0.0.1:8080` or `--password`.
 
+Audio and transmit options ([details](#audio-listening-ptt-and-the-tnc-hookup)):
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--audio-capture DEV` | — | receive device, L = MAIN, R = SUB (`hw:CARD=CODEC` for the UCA202/222; `fake` = synthetic receivers). Empty disables all audio |
+| `--audio-playback DEV` | — | TX device: Line-Out L → DATA IN (`hw:CARD=CODEC`; `fake` discards). Empty = receive only |
+| `--audio-backend` | alsa | `alsa` (pure-Go, `hw:` devices only) or `exec` (`arecord`/`aplay`, any ALSA name) |
+| `--squelch` | software | browser gate source: `software` (hiss detector, FM only), `ftdi` (CI-V cable CTS = MAIN, DSR = SUB), `off` |
+| `--squelch-invert` | off | flip the FTDI line polarity |
+| `--sw-squelch-dbfs` | -45 | software squelch threshold (2.5–3.5 kHz hiss level) |
+| `--webrtc-udp` | `:8443` | the one UDP port for browser audio (open it in the firewall); empty disables |
+| `--webrtc-public-ip` | — | addresses to advertise instead of the host's (NAT, containers) |
+| `--voice-tot`, `--data-tot` | 180s, 30s | transmit time-out timers |
+| `--direwolf` | direwolf | Direwolf binary (≥ 1.7) for the [TNC](#tnc-aprs-packet-and-satellites) |
+| `--tnc-dir` | `tnc/` next to `--db` | Direwolf's working directory (generated `direwolf.conf`, TX FIFO) |
+| `--tnc-udp-port` | 7355 | loopback UDP port carrying the receive audio to Direwolf |
+| `--tnc-agw-port` | 8000 | Direwolf's AGW port (radio-ctl is its client). **Direwolf 1.7 binds it on every interface: firewall it** |
+| `--tnc-kiss-port` | 0 | Direwolf's KISS TCP port for external apps (0 = off; also every interface) |
+| `--tnc-tx-device`, `--tnc-tx-play` | —, `plughw:Loopback,0,0` | use the ALSA loopback (`snd-aloop`) instead of the FIFO for Direwolf's TX audio |
+| `--tls-cert`, `--tls-key` | — | serve HTTPS directly (a reverse proxy is preferred) |
+| `--allowed-origins` | — | extra `Origin`s accepted for state-changing requests |
+| `--trust-forwarded-host` | off | check `Origin` against `X-Forwarded-Host` (proxy that rewrites `Host`) |
+
 ## Web console
 
 Open `http://host:8080/`. The console is built into the binary; it talks to the
@@ -76,7 +99,15 @@ including tuning on the radio's front panel or from Gpredict/WSJT-X.
 The theme follows the system dark/light setting; the header button cycles
 Auto → dark → light.
 
-Keyboard on the Radio tab (ignored while a form field has focus; `?` shows the list):
+The IC-910 front panel (keys, LCD, dials, knobs) appears on the tabs where you operate
+the radio: **Radio**, **Tracking** and **TNC**. It works the same on each. Configuration
+tabs (Repeaters, Satellites, Settings) don't show it, and the audio bar there offers
+listening only, no PTT. The Tracking page orders it: satellite, channels, uplink tone,
+the radio panel, then the tracker's Doppler table and passband tuner, the map and the
+passes.
+
+Keyboard, on the tabs with the radio panel (ignored while a form field has focus; `?`
+shows the list):
 
 | Keys | Action |
 |---|---|
@@ -87,6 +118,7 @@ Keyboard on the Radio tab (ignored while a form field has focus; `?` shows the l
 | `Tab` | switch MAIN / SUB |
 | `M` `N` `D` `T` | next mode, narrow filter, duplex (simplex → − → +), tone (off → T → TSQL) |
 | `S` `X` | satellite mode, exchange MAIN/SUB |
+| `[` `]` | Tracking page: previous / next satellite channel |
 
 **Developing the console** (Node.js 20+; source in `ui/`, Svelte 5 + Vite):
 
@@ -170,7 +202,7 @@ QO-100) need SDP4 and are not predicted.
 
 **Channels.** The Tracking page shows every channel of the selected satellite as a card
 — SSB linear transponders, FM, beacons, telemetry — with its frequencies, modes and
-whether it transmits. Click a card or press its number (1–9; arrow keys move between
+whether it transmits. Click a card or press `[` / `]` (with the cards focused, 1–9 and the arrow keys move between
 cards) to switch; while tracking, the radio is re-set up for the new channel at once.
 A beacon is receive only: just the downlink receiver is tuned and Doppler-corrected,
 satellite mode and the other receiver are left alone, and nothing is ever transmitted.
@@ -199,7 +231,7 @@ or switching away turns the duplex off again.
 5. If another program changes an FM *uplink*, tracking pauses instead of fighting it —
    don't run Gpredict's Doppler and the built-in tracker at once. *Resume* (or *Sync*)
    takes the radio back.
-6. Switching channel while tracking (click a card or press its number) hot-swaps it:
+6. Switching channel while tracking (click a card or press `[` / `]`) hot-swaps it:
    the radio is set up for the new channel at once and tracking carries on.
 
 The tracker only changes frequencies (and applies the setup in step 1) through the rig
@@ -207,6 +239,123 @@ layer and its transmit interlocks: **it never keys the transmitter.** With
 `--read-only` it runs as a simulation: everything is computed and shown, nothing is
 sent.
 
+## Audio: listening, PTT and the TNC hookup
+
+radio-ctl owns the USB sound card ([ADR-0002](adr/0002-audio-streaming-webrtc.md),
+[wiring](hardware/ic910-audio-interface.md)). It captures both receivers and sends them
+to the browser over WebRTC (two tracks, MAIN and SUB), to Direwolf over UDP, and to the
+level meters. The TX side plays exactly one source into DATA IN: browser voice or the TNC.
+
+```bash
+# receive only: hear both bands in the browser
+./bin/radio-ctl --device /dev/ttyUSB0 --audio-capture hw:CARD=CODEC
+
+# with transmit (operator, dummy load first — hardware doc §8)
+./bin/radio-ctl --device /dev/ttyUSB0 --allow-transmit \
+  --audio-capture hw:CARD=CODEC --audio-playback hw:CARD=CODEC
+
+# no hardware at all
+./bin/radio-ctl --fake-rig --audio-capture fake --audio-playback fake
+```
+
+If the card is busy, PipeWire probably has it: exclude it in WirePlumber or use
+`--audio-backend exec` with a PipeWire device name.
+
+**Audio bar** (on every tab, under the header):
+
+- *Listen* starts a receive-only session; *Listen + mic* also sends the microphone,
+  which is needed to transmit. Browsers allow the microphone only over HTTPS or on
+  `localhost`, so put radio-ctl behind a reverse proxy (Caddy: `reverse_proxy
+  localhost:8080`, `tls internal` or a Tailscale certificate). Media does not go
+  through the proxy: open `--webrtc-udp` (UDP 8443) to the LAN or tailnet.
+- Per band: the gate LED, a level meter, mute, volume and pan. **SAT** hears the
+  downlink only (MAIN on, SUB muted). It switches itself on when the radio enters
+  satellite mode or a tracking session starts.
+- **Squelch gates.** AF OUT is never squelched by the radio, so radio-ctl gates the
+  browser tracks. In satellite mode the gates are always open. *Gate off* (in the ▾
+  panel) opens one band permanently. Direwolf and recordings always get ungated audio.
+  - `software`: the default. It detects FM hiss, and leaves SSB/CW bands ungated.
+  - `ftdi`: the radio's own squelch, through the NPN buffers on the CI-V cable's CTS
+    and DSR inputs (hardware doc §4). Wire it first. Unwired inputs read as "open".
+- **PTT**: hold the button, or hold Space while a mic session is up. TX needs all of:
+  - `--allow-transmit`;
+  - *TX enabled* in the ▾ panel (it is off after every daemon start);
+  - a station callsign (set in the same panel);
+  - a TX audio device.
+
+  The server unkeys 500 ms after the last heartbeat (closed tab, Wi-Fi loss, sleep), on
+  ICE loss, and at the time-out timer.
+- While a transmission is active, every other PTT path is refused (rigctld `T 1`, REST
+  `PUT /api/v1/ptt`, raw `1C 00 01`).
+
+## TNC: APRS, packet and satellites
+
+The **TNC** tab runs [Direwolf](https://github.com/wb2osz/direwolf) as radio-ctl's soft
+TNC ([ADR-0001](adr/0001-direwolf-integration.md)). Install it (`apt install direwolf`,
+1.7 or later) and start radio-ctl with audio. No kernel modules or extra sound devices
+are needed.
+
+- **Profiles:**
+  - `aprs-1200`: MAIN transmits and receives, SUB receives (dual watch on 144.390).
+  - `packet-1200`: MAIN only, for BBS and nodes.
+  - `sat-1200`: the ISS/ARISS downlink on MAIN, uplink through satellite mode, path `ARISS`.
+
+  The Tracking page has a TNC card to start a satellite profile for the selected pass.
+  The tracker keeps Doppler on both receivers as usual.
+- **Radio.** The TNC tab's *Radio* row holds each profile's frequencies.
+  - Terrestrial profiles: when the TNC starts (and on *Tune radio*), radio-ctl sets
+    the radio up:
+    - satellite mode off;
+    - **MAIN** (which transmits) on the profile frequency, in FM, simplex, with no
+      tone (`aprs-1200` defaults to 144.390 MHz);
+    - **SUB** optionally on a frequency of another band, receive only. MAIN and SUB
+      are always on different bands on the IC-910.
+  - While the TNC runs, the row warns when the radio no longer matches. For example,
+    you tuned MAIN away, a repeater offset or tone is on, or satellite mode is on.
+  - A terrestrial profile will not start while a satellite tracking session owns the
+    radio.
+  - `sat-1200` takes its frequencies from the tracker. Track the satellite's
+    packet/APRS channel on the Tracking page, then start the profile from that page's
+    TNC card.
+- **Start/Stop** writes `direwolf.conf` into `--tnc-dir`, starts Direwolf, restarts it
+  if it crashes, and remembers whether it was on across daemon restarts. Direwolf
+  receives the hub's ungated audio over loopback UDP (L = channel 0 = MAIN, R = channel
+  1 = SUB). The receive level per channel is shown in the tab (about 50 is ideal).
+- **Views:**
+  - *Map*: stations heard (OpenStreetMap tiles; MAIN blue, SUB purple), with
+    track, path, comment and weather for the selected one.
+  - *Messages*: threads per callsign, with delivery state.
+  - *Monitor*: every frame heard or sent, raw or decoded.
+  - *Terminal*: connected-mode sessions to BBSes and nodes.
+  - *Log*: Direwolf's output.
+- **Messages:**
+  - Outbound messages get a number and are retried after 30, 60, 120, 120 and
+    120 s until acked or rejected; otherwise they are marked failed. ✕ gives up.
+  - Inbound messages to your callsign are acked (each copy: the sender retries
+    until it hears an ack) and stored once.
+  - Bulletins (BLN…) are collected.
+- **Station database:** last position, symbol, path, comment and status per station
+  or object. The track is kept for 24 h, stations for 7 days.
+
+**Transmitting.** Direwolf never keys the radio. Its config has no PTT line. It writes
+each transmission into a FIFO, and radio-ctl keys through the TX arbiter, as for voice.
+A transmission needs all of:
+- `--allow-transmit`;
+- a TX audio device;
+- *TX enabled* and a callsign (audio bar ▾);
+- *TNC may transmit* (TNC tab).
+
+When Direwolf's audio arrives, radio-ctl keys the radio and waits for the CI-V
+acknowledgement plus a 30 ms switch-over. It then plays the audio from its first
+sample, so Direwolf's TXDELAY flags are delayed, never cut. After the last sample has
+left the sound card, and 20 ms more, it unkeys. A refused key drops the transmission:
+nothing is ever sent late. Only channel 0 (MAIN, left) reaches DATA IN. The data
+time-out is 30 s; after a time-out the TNC may not key for 5 s.
+
+While the TNC may not transmit, messages wait as *queued* (with the reason), and
+incoming messages are not acked.
+
+## Connecting clients
 ## Connecting clients
 
 Anything that speaks to `rigctld` works; select **Hamlib NET rigctl (model 2)** with
@@ -328,6 +477,18 @@ omitted = current VFO. Main/Sub always mean the two receivers.
 | `GET /api/v1/orbit/{norad}` | `?t=RFC3339` | look angles, next pass, Doppler per transponder |
 | `GET /api/v1/orbit/{norad}/track` | `?pass=1` or `?from= to= step=30s` | ground track (one orbit) or the pass's sky track |
 | `GET/POST/PUT/DELETE /api/v1/tracking`, `POST /api/v1/tracking/resume`, `POST /api/v1/tracking/sync` | start `{"satellite_id","transponder_id","downlink_hz","stop_at_los"}` (while tracking: hot-swaps the channel); tune `{"downlink_hz"}`; sync re-centres the passband / nominal FM and resumes | Doppler tracker |
+| `GET /api/v1/audio` | | audio hub: devices, meters, squelch and gate per band, TX player, WebRTC sessions |
+| `PUT /api/v1/audio/gate/{main\|sub}` | `{"mode":"auto"\|"open"}` | gate override ("gate off") |
+| `POST /api/v1/audio/session` | SDP offer (`application/sdp`, or `{"sdp":…}`) | WebRTC session; 201 with the answer and `Location` |
+| `DELETE /api/v1/audio/session/{id}` | | hang up (unkeys) |
+| `GET/PUT /api/v1/tx` | `{"enabled","tnc_enabled","callsign"}` | TX arbiter: switches, callsign, why TX is blocked, current lease |
+| `GET/PUT /api/v1/tnc` | `{"enabled":true,"profile":"aprs-1200","main_hz":144390000,"sub_hz":0}` | TNC status (state, levels, why TX is blocked, radio checks, profiles); start / switch / stop Direwolf; frequencies are saved per profile |
+| `POST /api/v1/tnc/tune` | | set the radio up for the running profile again |
+| `GET /api/v1/tnc/log`, `GET /api/v1/tnc/frames?since=&limit=` | | Direwolf output; monitor frames (decoded) |
+| `POST /api/v1/tnc/send`, `POST /api/v1/tnc/beacon` | `{"info","path"}` / `{"comment","symbol"}` | raw APRS packet; station position beacon |
+| `GET/POST /api/v1/tnc/sessions`, `POST …/{remote}/send`, `POST …/{remote}/disconnect`, `DELETE …/{remote}` | `{"remote","via"}` / `{"text"}` | connected-mode sessions |
+| `GET /api/v1/aprs/stations?since=2h`, `GET /api/v1/aprs/stations/{call}?track=24h` | | station database; one station with its track |
+| `GET/POST /api/v1/aprs/messages`, `DELETE /api/v1/aprs/messages/{id}` | `{"to","text"}` | messages; send; give up |
 | `GET /api/v1/export` | `?format=json` | YAML (or JSON) backup of everything |
 | `POST /api/v1/import` | YAML/JSON body, `?mode=merge` (default) or `replace` | restore; all-or-nothing, errors name the bad entry |
 
@@ -338,9 +499,12 @@ omitted = current VFO. Main/Sub always mean the two receivers.
 `{"type":"event","data":{…}}` for every change — from rigctld clients, the API, or the
 radio's front panel (`"source":"radio"`, needs CI-V transceive enabled in the radio's
 menu) — plus S-meter/squelch events at `--meter-poll`. Event kinds: `freq mode vfo
-level func meter squelch split repeater tone memory satellite preset ptt catalog`.
-While a tracking session runs, `{"type":"tracking","data":{…}}` (the
-`GET /api/v1/tracking` body) arrives every second; the hello carries it too.
+level func meter squelch split repeater tone memory satellite preset ptt catalog
+band_squelch tx tnc.frame tnc.state tnc.session aprs.station aprs.message` (TNC
+events carry their payload in `data`). While a tracking session runs, `{"type":"tracking","data":{…}}` (the
+`GET /api/v1/tracking` body) arrives every second; the hello carries it too. With audio
+on, `{"type":"audio","data":{…}}` (meters and gates) arrives about ten times a second,
+and `{"type":"tx"}` whenever the TX switches or callsign change; the hello carries both.
 
 Any REST call can be made over the socket:
 
@@ -371,6 +535,14 @@ only this socket.
   then only simulates.
 - The satellite tracker changes frequencies only and never keys the transmitter.
 - Clearing a memory needs `?confirm=true`.
+- Audio TX goes through one arbiter. It holds one lease at a time and refuses other PTT
+  paths during it. Each lease needs `--allow-transmit`, the console's TX switch and a
+  callsign. Voice is released by a 500 ms dead-man and data by a 30 s time-out; PTT off
+  is read back to confirm.
+- Direwolf has no PTT path of its own; the TNC transmits only through the arbiter.
+- With `--allow-transmit`, state-changing requests and WebSocket upgrades from another
+  `Origin` are refused (CSRF). Put authentication in front, for example Caddy
+  `basic_auth`, before exposing the console beyond a trusted LAN.
 
 ## Troubleshooting
 
@@ -380,4 +552,8 @@ only this socket.
 | a command returns `-9` / HTTP 409 | the radio NAK'd it: not available on the IC-910 (see [COMMISSIONING.md](COMMISSIONING.md)) or out of band |
 | front-panel changes not pushed | enable CI-V Transceive in the radio's set mode |
 | client hangs after a get | the client expects `RPRT 0` after gets (non-Hamlib behaviour); use ERP (`+f`) |
+| audio: `open hw:CARD=CODEC: device or resource busy` | PipeWire/PulseAudio holds the card: exclude it in WirePlumber, or `--audio-backend exec` |
+| browser: *Listen + mic* disabled | the page is not HTTPS (and not localhost) |
+| browser: *connecting* forever | UDP `--webrtc-udp` blocked by a firewall, or behind NAT without `--webrtc-public-ip` |
+| Direwolf gets `RPRT -11` on PTT | `GET /api/v1/tx` → `blocked` says why |
 | Main/Sub mix-up in a rigctld client | outside satellite mode Main/Sub mean VFO A/B (Hamlib semantics); use MainA/SubA to force bands |

@@ -1,7 +1,7 @@
 // Live radio state for the UI: the /ws hello snapshot kept current by the
 // event stream, with reconnect and a full refresh after every (re)connect.
 import { api as defaultApi, type Api } from './api';
-import type { BandDisplay, Info, RadioEvent, RadioState, TrackingStatus } from './types';
+import type { AudioState, AudioStatus, BandDisplay, Info, RadioEvent, RadioState, TNCStatus, TrackingStatus, TXState } from './types';
 
 export interface LogEntry {
   at: Date;
@@ -27,7 +27,15 @@ export class Radio {
   tracking = $state<TrackingStatus | null>(null);
   /** Incremented when the station or orbital elements change. */
   orbitVersion = $state(0);
+  /** The audio hub (meters, squelch gates), pushed ~10 times a second. */
+  audio = $state<AudioState | null>(null);
+  /** The TX arbiter (switches, callsign, current lease). */
+  tx = $state<TXState | null>(null);
 
+  /** TNC state (Direwolf), from the hello and tnc.state events. */
+  tnc = $state<TNCStatus | null>(null);
+
+  #listeners = new Set<(e: RadioEvent) => void>();
   #ws: WebSocket | null = null;
   #retry: ReturnType<typeof setTimeout> | null = null;
   #closed = false;
@@ -76,15 +84,24 @@ export class Radio {
 
   receive(msg: { type: string; data?: unknown }) {
     if (msg.type === 'hello') {
-      const d = msg.data as { info: Info; state: RadioState; tracking?: TrackingStatus };
+      const d = msg.data as { info: Info; state: RadioState; tracking?: TrackingStatus; audio?: AudioState; tx?: TXState; tnc?: TNCStatus };
+      this.tnc = d.tnc ?? null;
       this.info = d.info;
       this.state = d.state;
       this.tracking = d.tracking ?? null;
+      this.audio = d.audio ?? null;
+      this.tx = d.tx ?? null;
       this.refresh('all');
+    } else if (msg.type === 'audio') {
+      this.audio = { ...(this.audio ?? { enabled: true }), enabled: true, status: msg.data as AudioStatus };
+    } else if (msg.type === 'tx') {
+      this.tx = msg.data as TXState;
     } else if (msg.type === 'tracking') {
       this.#tracked(msg.data as TrackingStatus);
     } else if (msg.type === 'event') {
-      this.apply(msg.data as RadioEvent);
+      const e = msg.data as RadioEvent;
+      this.apply(e);
+      for (const l of this.#listeners) l(e);
     }
   }
 
@@ -102,7 +119,18 @@ export class Radio {
     return (this.state.bands[key] ??= emptyBand());
   }
 
+  /** Registers a listener for every bus event (the TNC views use it). */
+  subscribe(fn: (e: RadioEvent) => void): () => void {
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
+  }
+
   apply(e: RadioEvent) {
+    if (e.kind === 'tnc.state') {
+      if (e.data) this.tnc = e.data as TNCStatus;
+      if (e.text) this.note(`TNC: ${e.text}`, 'error');
+      return;
+    }
     const s = this.state;
     if (!s) return;
     const b = this.#band(e.vfo);
@@ -171,6 +199,14 @@ export class Radio {
         break;
       case 'ptt':
         s.ptt = !!e.on;
+        break;
+      case 'tx':
+        // TX arbiter grant / deny / release: log it and re-read the lease.
+        if (e.text) this.note(`TX ${e.name ? e.name + ' ' : ''}${e.text}`, e.text.startsWith('denied') || e.text.startsWith('PTT OFF') ? 'error' : undefined);
+        Promise.resolve()
+          .then(() => this.api.tx())
+          .then((t) => (this.tx = t))
+          .catch(() => {});
         break;
     }
   }

@@ -21,6 +21,8 @@ import (
 //	  {"type":"hello",    "data":{"info":{…}, "state":{…}}}   on connect
 //	  {"type":"event",    "data":{"kind":"freq", …}}           every radio change
 //	  {"type":"tracking", "data":{"state":"tracking", …}}      satellite tracker, every second while active
+//	  {"type":"audio",    "data":{"bands":[…], "tx":{…}, …}}   audio hub meters and gates, ~10 Hz
+//	  {"type":"tx",       "data":{"enabled":…, "lease":…}}     TX arbiter settings changed
 //	  {"type":"response", "id":…, "status":200, "body":{…}}    reply to a request
 //	  {"type":"pong"}
 //	client -> server
@@ -70,7 +72,9 @@ func newHub(s *Server, log *slog.Logger) *hub {
 		clients: map[*wsClient]struct{}{},
 		up: websocket.Upgrader{
 			ReadBufferSize: 4096, WriteBufferSize: 4096,
-			CheckOrigin: func(*http.Request) bool { return true }, // LAN control plane
+			// Any origin on a receive-only LAN control plane; same-origin
+			// once the transmitter is reachable (Options.EnforceOrigin).
+			CheckOrigin: s.originOK,
 		},
 	}
 }
@@ -119,6 +123,9 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		"info":     h.infoMap(),
 		"state":    h.srv.rig.Snapshot(),
 		"tracking": h.srv.tracker.Status(),
+		"audio":    h.srv.audioState(),
+		"tx":       h.srv.txState(),
+		"tnc":      h.srv.tncState(),
 	}})
 	c.send <- hello
 	h.clients[c] = struct{}{}

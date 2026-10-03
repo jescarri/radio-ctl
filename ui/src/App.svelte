@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import AudioBar from './components/audio/AudioBar.svelte';
   import EventLog from './components/common/EventLog.svelte';
   import FrontPanel from './components/radio/FrontPanel.svelte';
   import RepeaterConsole from './components/repeaters/RepeaterConsole.svelte';
@@ -14,9 +15,12 @@
     { id: 'repeaters', label: 'Repeaters' },
     { id: 'satellites', label: 'Satellites' },
     { id: 'tracking', label: 'Tracking' },
+    { id: 'tnc', label: 'TNC' },
     { id: 'settings', label: 'Settings' },
   ] as const;
   type Tab = (typeof TABS)[number]['id'];
+  /** Tabs where the radio is operated (receive/transmit): they show the radio panel. */
+  const OPERATING = new Set<Tab>(['radio', 'tracking', 'tnc']);
 
   function fromHash(): Tab {
     const h = location.hash.slice(1);
@@ -58,15 +62,29 @@
 </header>
 
 <main>
+  <!-- UI constraint (docs/DESIGN.md): the radio panel is shown only on the
+       tabs where the radio is operated (Radio, Tracking, TNC); configuration
+       tabs (Repeaters, Satellites, Settings) have none. There is one front
+       panel, owned by the shell; a tab that needs it elsewhere (Tracking:
+       after satellite, channel and tone) is handed it to place, never a copy. -->
+  {#snippet radioPanel()}<FrontPanel {radio} />{/snippet}
+  <!-- Browser audio: always mounted so listening survives tab changes; PTT
+       only where the radio is operated. -->
+  <AudioBar {radio} transmit={OPERATING.has(tab)} />
+  {#if OPERATING.has(tab) && tab !== 'tracking'}{@render radioPanel()}{/if}
   {#if tab === 'radio'}
-    <FrontPanel {radio} />
     <EventLog {radio} />
   {:else if tab === 'repeaters'}
     <RepeaterConsole {radio} />
   {:else if tab === 'satellites'}
     <SatelliteConsole {radio} />
   {:else if tab === 'tracking'}
-    <TrackingConsole {radio} />
+    <TrackingConsole {radio} {radioPanel} />
+  {:else if tab === 'tnc'}
+    <!-- Loaded on demand: the map library is the biggest part of the bundle. -->
+    {#await import('./components/tnc/TNCConsole.svelte') then m}
+      <m.default {radio} />
+    {/await}
   {:else}
     <SettingsPanel {radio} />
   {/if}

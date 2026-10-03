@@ -103,8 +103,21 @@ func run(args []string) int {
 		trace     = fs.Bool("civ-trace", false, "log every CI-V frame")
 		logLevel  = fs.String("log-level", "info", "debug, info, warn or error")
 		showVer   = fs.Bool("version", false, "print the version and exit")
+		tlsCert   = fs.String("tls-cert", "", "serve the API/console over HTTPS with this certificate (a reverse proxy is preferred)")
+		tlsKey    = fs.String("tls-key", "", "private key for --tls-cert")
+		origins   = fs.String("allowed-origins", "", "comma-separated extra Origins accepted for state-changing requests (same-origin is always accepted)")
+		trustFwd  = fs.Bool("trust-forwarded-host", false, "compare Origin with X-Forwarded-Host (reverse proxy that rewrites Host)")
 	)
+	var af audioFlags
+	af.register(fs)
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	// Go's flag parsing stops at the first non-flag word and ignores the
+	// rest, so a typo like "audio-playback hw:X" (no dashes) would silently
+	// drop every flag after it.
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "radio-ctl: unexpected argument %q (missing \"--\"?); everything after it was ignored\n", fs.Arg(0))
 		return 2
 	}
 	if *showVer {
@@ -125,6 +138,10 @@ func run(args []string) int {
 	}
 	if *readOnly && *allowTX {
 		fmt.Fprintln(os.Stderr, "radio-ctl: --read-only and --allow-transmit are mutually exclusive")
+		return 2
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		fmt.Fprintln(os.Stderr, "radio-ctl: --tls-cert and --tls-key go together")
 		return 2
 	}
 
@@ -185,7 +202,7 @@ func run(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	errc := make(chan error, 2)
+	errc := make(chan error, 4)
 
 	var rc *rigctld.Server
 	if *rigAddr != "" {
@@ -213,22 +230,51 @@ func run(args []string) int {
 	defer close(trkStop)
 	go trk.Run(trkStop)
 
+	aud, err := startAudio(ctx, af, r, tr, db, *dbPath, trk, log, errc)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "radio-ctl: audio:", err)
+		return 2
+	}
+	defer aud.close()
+
 	var httpSrv *http.Server
 	if *apiAddr != "" {
-		srv := api.New(r, db, api.Options{Version: version, Device: devName, Baud: *baud, ReadOnly: *readOnly, UI: web.Handler(),
-			Sats: sats, Tracker: trk}, log)
+		opts := api.Options{Version: version, Device: devName, Baud: *baud, ReadOnly: *readOnly, UI: web.Handler(),
+			Sats: sats, Tracker: trk, EnforceOrigin: *allowTX, TrustForwarded: *trustFwd}
+		for _, o := range strings.Split(*origins, ",") {
+			if o = strings.TrimSpace(o); o != "" {
+				opts.AllowedOrigins = append(opts.AllowedOrigins, o)
+			}
+		}
+		if aud != nil {
+			opts.Audio, opts.RTC, opts.TNC = aud.hub, aud.rtc, aud.svc
+			if aud.arb != nil {
+				opts.TX = aud.arb
+			}
+		}
+		srv := api.New(r, db, opts, log)
 		httpSrv = &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 5 * time.Second}
 		ln, err := net.Listen("tcp", *apiAddr)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "radio-ctl: api:", err)
 			return 1
 		}
+		scheme := "http"
+		if *tlsCert != "" {
+			scheme = "https"
+		}
 		go func() {
-			if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			var err error
+			if *tlsCert != "" {
+				err = httpSrv.ServeTLS(ln, *tlsCert, *tlsKey)
+			} else {
+				err = httpSrv.Serve(ln)
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errc <- err
 			}
 		}()
-		log.Info("web console and API listening", "addr", "http://"+ln.Addr().String())
+		log.Info("web console and API listening", "addr", scheme+"://"+ln.Addr().String())
 	}
 
 	pollStop := make(chan struct{})

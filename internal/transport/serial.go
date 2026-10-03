@@ -26,6 +26,7 @@ type Serial struct {
 
 	mu      sync.Mutex
 	link    *Link
+	f       *os.File
 	onAsync func([]byte)
 }
 
@@ -67,6 +68,7 @@ func (s *Serial) openLocked() error {
 	}
 	s.link = NewLink(f, s.Link)
 	s.link.SetAsyncHandler(s.onAsync)
+	s.f = f
 	return nil
 }
 
@@ -103,6 +105,7 @@ func (s *Serial) Close() error {
 	}
 	err := s.link.Close()
 	s.link = nil
+	s.f = nil
 	return err
 }
 

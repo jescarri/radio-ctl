@@ -213,7 +213,7 @@ BC547 TO-92 pinout: **flat face toward you, legs down: C – B – E** (left to 
 
 PTT is **CAT only.** radio-ctl owns the CI-V port and every TX is gated by `--allow-transmit`, `NoTransmitGuard` and the TX arbiter (ADR-0002):
 
-- Direwolf keys through radio-ctl's rigctld (`PTT RIG 2 127.0.0.1:<port>`, [User Guide](https://github.com/wb2osz/direwolf/blob/master/doc/User-Guide.pdf)).
+- The TNC: Direwolf has no PTT of its own. radio-ctl keys through the arbiter when Direwolf's TX audio arrives (ADR-0001 §3).
 - The browser keys through the arbiter.
 
 Pin 3 hardware PTT can be added later if CAT keying ever proves too slow.

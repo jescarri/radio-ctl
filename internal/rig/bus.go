@@ -26,6 +26,15 @@ const (
 	EventPreset  EventKind = "preset"
 	EventCatalog EventKind = "catalog" // stored satellites/repeaters/simplex/settings changed
 	EventGeneric EventKind = "state"
+	// Audio hub and TX arbiter (ADR-0002).
+	EventBandSquelch EventKind = "band_squelch" // per-band squelch line (FTDI or software), VFO Main/Sub
+	EventTX          EventKind = "tx"           // TX arbiter grant/deny/release; Name = lease owner
+	// TNC (ADR-0001): Data holds the payload.
+	EventTNCFrame    EventKind = "tnc.frame"    // a frame heard or sent
+	EventTNCState    EventKind = "tnc.state"    // Direwolf supervisor state
+	EventTNCSession  EventKind = "tnc.session"  // connected-mode session change or data
+	EventAPRSStation EventKind = "aprs.station" // station database update
+	EventAPRSMessage EventKind = "aprs.message" // message received, sent, acked, failed
 )
 
 // Event is one change notification. Only the fields relevant to Kind are
@@ -42,6 +51,9 @@ type Event struct {
 	On     *bool     `json:"on,omitempty"`
 	Text   string    `json:"text,omitempty"`
 	Source string    `json:"source,omitempty"`
+	// Data carries a structured payload for the TNC/APRS kinds (a decoded
+	// frame, a station, a message, a session); nil for radio events.
+	Data any `json:"data,omitempty"`
 }
 
 func ptrF(v float64) *float64 { return &v }

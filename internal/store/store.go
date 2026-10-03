@@ -133,6 +133,60 @@ var migrations = []string{
 	// 3: where each transponder's CTCSS tone came from.
 	`ALTER TABLE transponders ADD COLUMN tone_source TEXT NOT NULL DEFAULT '';
 	UPDATE transponders SET tone_source = 'manual' WHERE tone_hz != 0;`,
+	// 4: APRS station database, position history and messages (ADR-0001).
+	`CREATE TABLE aprs_stations (
+		call         TEXT PRIMARY KEY,
+		last_heard   TEXT NOT NULL,
+		first_heard  TEXT NOT NULL,
+		packets      INTEGER NOT NULL DEFAULT 0,
+		channel      INTEGER NOT NULL DEFAULT 0,
+		via          TEXT NOT NULL DEFAULT '',
+		path         TEXT NOT NULL DEFAULT '',
+		type         TEXT NOT NULL DEFAULT '',
+		lat          REAL,
+		lon          REAL,
+		pos_time     TEXT NOT NULL DEFAULT '',
+		symbol       TEXT NOT NULL DEFAULT '',
+		course       INTEGER,
+		speed_kmh    REAL,
+		altitude_m   REAL,
+		comment      TEXT NOT NULL DEFAULT '',
+		status       TEXT NOT NULL DEFAULT '',
+		weather      TEXT NOT NULL DEFAULT '',
+		owner        TEXT NOT NULL DEFAULT '',
+		killed       INTEGER NOT NULL DEFAULT 0,
+		last_raw     TEXT NOT NULL DEFAULT ''
+	);
+	CREATE INDEX aprs_stations_heard ON aprs_stations(last_heard);
+	CREATE TABLE aprs_positions (
+		call       TEXT NOT NULL,
+		t          TEXT NOT NULL,
+		lat        REAL NOT NULL,
+		lon        REAL NOT NULL,
+		course     INTEGER,
+		speed_kmh  REAL,
+		altitude_m REAL
+	);
+	CREATE INDEX aprs_positions_call ON aprs_positions(call, t);
+	CREATE INDEX aprs_positions_t ON aprs_positions(t);
+	CREATE TABLE aprs_messages (
+		id         INTEGER PRIMARY KEY,
+		t          TEXT NOT NULL,
+		direction  TEXT NOT NULL,
+		src        TEXT NOT NULL,
+		dst        TEXT NOT NULL,
+		text       TEXT NOT NULL,
+		msgid      TEXT NOT NULL DEFAULT '',
+		kind       TEXT NOT NULL DEFAULT 'message',
+		state      TEXT NOT NULL,
+		tries      INTEGER NOT NULL DEFAULT 0,
+		next_try   TEXT NOT NULL DEFAULT '',
+		updated    TEXT NOT NULL,
+		channel    INTEGER NOT NULL DEFAULT 0,
+		reason     TEXT NOT NULL DEFAULT ''
+	);
+	CREATE INDEX aprs_messages_peer ON aprs_messages(src, dst, t);
+	CREATE INDEX aprs_messages_state ON aprs_messages(state);`,
 }
 
 // Open opens (creating if needed) the database at path and migrates it.

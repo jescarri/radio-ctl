@@ -1,9 +1,28 @@
 # ADR-0002: Browser audio streaming with WebRTC (Pion), with radio-ctl as the audio hub
 
-- Status: **Proposed**
+- Status: **Accepted — implemented 2026-10-02** (PCMU codec; Opus deferred, see below)
 - Date: 2026-10-01 (rev 2, 2026-10-02: scope reduced to 1200 bps; 9600 deferred)
 - Related: [ADR-0001 Direwolf integration](0001-direwolf-integration.md),
   [IC-910H audio interface](../hardware/ic910-audio-interface.md)
+
+## Implementation status (2026-10-02)
+
+| Part | Where | Notes |
+|---|---|---|
+| Audio hub, fan-out taps, meters | `internal/audio` | `yobert/alsa` backend verified capturing the UCA202 (`hw:CARD=CODEC`). `exec` fallback via `arecord`/`aplay`. `FakeSource` for `--fake-rig` |
+| Squelch gates | `internal/audio` (software), `internal/transport/modem.go` (FTDI) | `--squelch software` (default) until the NPN buffers are wired. Satellite mode (CI-V or tracker) and "gate off" bypass the gate. The software squelch leaves SSB/CW ungated |
+| TX arbiter | `internal/txarb` | Lease, dead-man 500 ms, TOT 180/30 s, drain-before-unkey, PTT read-back, interlock on all other PTT paths |
+| WebRTC | `internal/rtc` | Pion v4. **PCMU** (the §2 fallback) in both directions. One ICE UDP port (`--webrtc-udp`), WHEP-style `POST /api/v1/audio/session` |
+| Browser | `ui/src/lib/audio.svelte.ts`, `ui/src/components/audio/AudioBar.svelte` | Two tracks mixed in WebAudio (gain/mute/pan), SAT preset, hold-to-talk (button or Space), heartbeat 100 ms |
+| CSRF / TLS | `internal/api/audio.go`, `--tls-cert/--tls-key` | Same-origin check on writes and WS upgrades whenever `--allow-transmit`. Auth is left to the reverse proxy |
+
+Validated with FakeRig only: `internal/txarb`, `internal/rtc` (a Pion client stands in for
+the browser: dead-man ≤ 600 ms, unkey on hang-up and peer loss) and Playwright
+(`ui/e2e/audio.spec.ts`, headless Chromium receiving RTP). On-air steps (§ Validation 4)
+are for the operator.
+
+Deferred: Opus (swap the codec behind `rtc`; ~24 kbit/s instead of 64), the 10-minute
+latency/dropout soak, and `tc netem` network-drop tests.
 
 ## Context
 

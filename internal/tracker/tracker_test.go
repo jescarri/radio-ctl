@@ -604,3 +604,81 @@ func TestStatusNeverWaitsOnTheRadio(t *testing.T) {
 	}
 	e.tr.mu.Unlock()
 }
+
+// Tracking must not make the console's MAIN/SUB marker flap: the tracker's
+// temporary band swaps are not announced, and on FM a quiet tick does not
+// switch bands on the radio at all.
+func TestTrackingDoesNotFlapTheSelectedBand(t *testing.T) {
+	e := newEnv(t, false)
+	if _, err := e.tr.Start(Config{SatelliteID: e.so50.ID, TransponderID: e.so50.Transponders[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var vfoEvents int
+	e.rig.Bus().Subscribe(func(ev rig.Event) {
+		if ev.Kind == rig.EventVFO {
+			mu.Lock()
+			vfoEvents++
+			mu.Unlock()
+		}
+	})
+	selects := func() (n int) {
+		e.fake.Snapshot(func(f *transport.FakeRig) {
+			for _, fr := range f.Received {
+				if len(fr) > 4 && fr[4] == civ.C_SET_VFO {
+					n++
+				}
+			}
+		})
+		return n
+	}
+	before := selects()
+	for range 5 { // FM, Doppler moving < 100 Hz per tick: nothing to send
+		e.tr.Tick()
+	}
+	if n := selects() - before; n != 0 {
+		t.Fatalf("FM ticks switched bands %d times", n)
+	}
+	// A linear transponder reads its uplink back every tick (select/restore),
+	// but quietly.
+	if _, err := e.tr.Start(Config{SatelliteID: e.rs44.ID, TransponderID: e.rs44.Transponders[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	vfoEvents = 0
+	mu.Unlock()
+	for range 5 {
+		e.advance(time.Second)
+		e.tr.Tick()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if vfoEvents != 0 {
+		t.Fatalf("%d MAIN/SUB change events during tracking", vfoEvents)
+	}
+	if b := e.rig.Snapshot().Band; b != "Main" {
+		t.Fatalf("selected band after ticks: %s", b)
+	}
+}
+
+// A transceive report of a dial turn is filed under the receiver on that
+// frequency's band, not whichever receiver is selected.
+func TestDialReportFiledByBand(t *testing.T) {
+	e := newEnv(t, false)
+	if _, err := e.tr.Start(Config{SatelliteID: e.rs44.ID, TransponderID: e.rs44.Transponders[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	main := e.rig.Snapshot().Bands["Main"].FreqHz // 70 cm downlink; Main is selected
+	// The operator turns the SUB (2 m) dial and the radio reports it.
+	e.fake.Snapshot(func(f *transport.FakeRig) { f.CurBand = 1 })
+	e.fake.TurnDial(145_950_000)
+	e.fake.Snapshot(func(f *transport.FakeRig) { f.CurBand = 0 })
+	deadline := time.Now().Add(time.Second)
+	for e.rig.Snapshot().Bands["Sub"].FreqHz != 145_950_000 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	snap := e.rig.Snapshot()
+	if snap.Bands["Sub"].FreqHz != 145_950_000 || snap.Bands["Main"].FreqHz != main {
+		t.Fatalf("filed wrong: Main %d (was %d) Sub %d", snap.Bands["Main"].FreqHz, main, snap.Bands["Sub"].FreqHz)
+	}
+}

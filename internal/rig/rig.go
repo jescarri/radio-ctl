@@ -15,6 +15,7 @@ package rig
 import (
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
@@ -48,6 +49,7 @@ type Rig struct {
 	opMu      sync.Mutex // serializes whole operations (see package doc)
 	st        state
 	startedAt time.Time
+	pttGate   atomic.Pointer[PTTInterlock]
 }
 
 // New builds a Rig over cfg.Transport and subscribes to radio-pushed frames.
@@ -188,6 +190,9 @@ func (r *Rig) onAsync(frame []byte) {
 	case civ.C_SND_FREQ, civ.C_RD_FREQ:
 		if len(payload) >= 5 {
 			hz := civ.FromBCD(payload[:5])
+			if o := r.st.receiverFor(v, hz); o != v {
+				v, key = o, r.st.key(o)
+			}
 			r.st.setFreq(v, hz)
 			r.bus.Publish(Event{Kind: EventFreq, VFO: key, Hz: hz, Source: "radio"})
 		}

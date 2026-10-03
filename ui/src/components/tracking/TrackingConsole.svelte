@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import { clock, compass } from '../../lib/geo';
   import type { Radio } from '../../lib/radio.svelte';
   import { isEditable } from '../../lib/keyboard';
@@ -11,6 +11,7 @@
   import SyncTLEButton from '../common/SyncTLEButton.svelte';
   import FreqPanel from './FreqPanel.svelte';
   import PassList from './PassList.svelte';
+  import PassTNC from './PassTNC.svelte';
   import PassReplay from './PassReplay.svelte';
   import AzElDisplay from './AzElDisplay.svelte';
   import ChannelPicker from './ChannelPicker.svelte';
@@ -19,7 +20,9 @@
   import TonePanel from './TonePanel.svelte';
   import WorldMap from './WorldMap.svelte';
 
-  let { radio }: { radio: Radio } = $props();
+  // radioPanel is the shell's shared front panel (docs/DESIGN.md, UI
+  // constraints); this page places it after satellite, channel and tone.
+  let { radio, radioPanel }: { radio: Radio; radioPanel?: Snippet } = $props();
 
   let station = $state<Station | null>(null);
   let stationChecked = $state(false);
@@ -338,13 +341,18 @@
     }
   }
 
+  // [ and ] step through the channels. Digits belong to the front panel
+  // (frequency entry), which works the same on every tab; 1–9 pick a channel
+  // only while the channel cards have focus (ChannelPicker).
   function onKey(e: KeyboardEvent) {
-    if (e.ctrlKey || e.altKey || e.metaKey || isEditable(e.target) || !selSat) return;
-    const n = Number(e.key);
-    if (Number.isInteger(n) && n >= 1 && n <= 9 && selSat.transponders[n - 1]) {
-      e.preventDefault();
-      pickChannel(selSat.transponders[n - 1]);
-    }
+    if (e.ctrlKey || e.altKey || e.metaKey || isEditable(e.target) || !selSat || document.querySelector('dialog[open]')) return;
+    if (e.key !== '[' && e.key !== ']') return;
+    const list = selSat.transponders;
+    const i = list.findIndex((t) => t.id === selTp?.id);
+    const next = list[(i + (e.key === ']' ? 1 : -1) + list.length) % list.length];
+    if (!next) return;
+    e.preventDefault();
+    pickChannel(next);
   }
 
   let pending: ReturnType<typeof setTimeout> | undefined;
@@ -456,13 +464,25 @@
     </button>
   </section>
 
+  {#if tracking?.state === 'paused' && tracking.reason}
+    <p class="banner warn" role="alert">{tracking.reason}</p>
+  {/if}
+  {#if stationChecked && !station && !editingStation}
+    <p class="banner" data-testid="no-station">
+      Set your station location to predict passes and correct Doppler —
+      <button class="btn primary" onclick={() => (editingStation = true)}>Set station</button>
+    </p>
+  {/if}
+  {#if picking}<p class="banner">Click your location on the map. <button class="btn" onclick={() => (picking = false)}>Cancel</button></p>{/if}
+  {#if message}<p class="msg" role="status">{message}</p>{/if}
+
   {#if selSat && selSat.transponders.length}
     <section class="card chancard">
       <div class="chanhead">
         <h3>{selSat.name} channels</h3>
         <span class="muted small">
-          {selSat.transponders.length} channel{selSat.transponders.length === 1 ? '' : 's'} ·
-          click, or press 1–{Math.min(9, selSat.transponders.length)}{running && tracking?.satellite_id === selSat.id ? ' — the radio switches immediately' : ''}
+          {selSat.transponders.length} channel{selSat.transponders.length === 1 ? '' : 's'}{selSat.transponders.length > 1
+            ? ` · click, or [ / ] (1–${Math.min(9, selSat.transponders.length)} with the cards focused)` : ''}{running && tracking?.satellite_id === selSat.id ? ' — the radio switches immediately' : ''}
         </span>
       </div>
       {#if more.length}
@@ -485,27 +505,20 @@
     </section>
   {/if}
 
-  {#if tracking?.state === 'paused' && tracking.reason}
-    <p class="banner warn" role="alert">{tracking.reason}</p>
-  {/if}
-  {#if stationChecked && !station && !editingStation}
-    <p class="banner" data-testid="no-station">
-      Set your station location to predict passes and correct Doppler —
-      <button class="btn primary" onclick={() => (editingStation = true)}>Set station</button>
-    </p>
-  {/if}
-  {#if picking}<p class="banner">Click your location on the map. <button class="btn" onclick={() => (picking = false)}>Cancel</button></p>{/if}
-  {#if message}<p class="msg" role="status">{message}</p>{/if}
-  {#if radio.lastError}<p class="banner warn" role="alert">{radio.lastError}</p>{/if}
-
-  <section class="card">
-    <FreqPanel tp={selTp} {look} aosLook={orbit?.aos_look ?? null} {pass} {now} live={live} {position} onposition={setPosition}
-      onsync={sync} {syncing} />
-    {#if selSat && selTp && !isBeacon(selTp)}
+  {#if selSat && selTp && !isBeacon(selTp)}
+    <section aria-label="Uplink tone">
       {#key selTp.id}
         <TonePanel {radio} sat={selSat} tp={selTp} {live} onsaved={(s) => (sats = sats.map((x) => (x.id === s.id ? s : x)))} />
       {/key}
-    {/if}
+    </section>
+  {/if}
+
+  {@render radioPanel?.()}
+
+  <section class="card">
+    <h3>Doppler {live ? '— tracking' : '— preview'}</h3>
+    <FreqPanel tp={selTp} {look} aosLook={orbit?.aos_look ?? null} {pass} {now} live={live} {position} onposition={setPosition}
+      onsync={sync} {syncing} />
     {#if !live && selTp}
       <p class="muted small hint">
         Preview: what the radio would be set to now (below the horizon it waits on the AOS Doppler). ▶ Track sets up the radio (satellite mode, modes, tone) and keeps both
@@ -516,6 +529,8 @@
         The tracker never keys the transmitter.</p>
     {/if}
   </section>
+
+  <PassTNC {radio} tp={selTp} />
 
   <div class="views">
     {#if replay}

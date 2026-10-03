@@ -117,3 +117,30 @@ test('export downloads YAML', async ({ page }) => {
   expect(text).toContain('satellites:');
   expect(text).toContain('name: SO-50');
 });
+
+// UI constraint: the radio panel is on the tabs where the radio is operated
+// (Radio, Tracking, TNC) and works the same on each; configuration tabs
+// (Repeaters, Satellites, Settings) have none.
+test('the front panel is on the operating tabs only, and works the same there', async ({ page }) => {
+  for (const tab of ['repeaters', 'satellites', 'settings']) {
+    await open(page, tab);
+    await expect(page.getByRole('region', { name: 'IC-910 front panel' })).toHaveCount(0);
+    await expect(page.getByTestId('ptt')).toHaveCount(0);
+    await expect(page.getByTestId('audio-bar')).toHaveCount(1);
+  }
+  for (const tab of ['radio', 'tnc', 'tracking']) {
+    await open(page, tab);
+    await expect(page.getByRole('region', { name: 'IC-910 front panel' })).toHaveCount(1);
+    await expect(page.getByTestId('lcd')).toBeVisible();
+    await expect(page.getByTestId('ptt')).toHaveCount(1);
+  }
+  // On the Tracking page: keypad entry, a mode key and the arrow keys.
+  await page.getByTestId('band-MAIN').click();
+  await page.keyboard.type('145.55');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => apiFreq(page, 'Main')).toBe(145_550_000);
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(() => apiFreq(page, 'Main')).toBeGreaterThan(145_550_000);
+  await page.getByRole('region', { name: 'IC-910 front panel' }).getByRole('button', { name: 'FM' }).click();
+  await expect(page.getByTestId('band-MAIN')).toContainText('FM');
+});

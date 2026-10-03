@@ -38,6 +38,8 @@ export const SHORTCUTS: [string, string][] = [
   ['T', 'tone: off → tone → tone squelch'],
   ['S', 'satellite mode on/off'],
   ['X', 'exchange MAIN and SUB'],
+  ['[ ]', 'Tracking: previous / next satellite channel'],
+  ['Space (hold)', 'push-to-talk (audio bar, with the microphone connected)'],
   ['?', 'this help'],
 ];
 

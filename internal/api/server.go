@@ -19,12 +19,16 @@ import (
 	"strconv"
 	"strings"
 
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/audio"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/civ"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/preset"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rig"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/rtc"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/satdb"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/store"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/tnc"
 	"gitlab.identitylabs.mx/ai/radio-ctl/internal/tracker"
+	"gitlab.identitylabs.mx/ai/radio-ctl/internal/txarb"
 )
 
 // Options describe the daemon for /api/v1/info.
@@ -41,6 +45,22 @@ type Options struct {
 	// Tracker is the Doppler tracker; nil gets one (simulating when
 	// ReadOnly) whose loop is not running — only explicit calls update it.
 	Tracker *tracker.Tracker
+	// Audio is the audio hub (ADR-0002); nil disables the audio endpoints.
+	Audio *audio.Hub
+	// RTC serves browser audio sessions; nil disables them.
+	RTC *rtc.Server
+	// TX is the TX arbiter; nil means no transmit audio path.
+	TX *txarb.Arbiter
+	// TNC is the Direwolf soft TNC (ADR-0001); nil without audio.
+	TNC *tnc.Service
+	// EnforceOrigin refuses cross-origin state-changing requests and
+	// WebSocket upgrades (on whenever transmit is enabled: CSRF guard).
+	EnforceOrigin bool
+	// AllowedOrigins are extra origins accepted by the check.
+	AllowedOrigins []string
+	// TrustForwarded compares the Origin with X-Forwarded-Host (behind a
+	// reverse proxy that rewrites Host).
+	TrustForwarded bool
 }
 
 // Server is the HTTP + WebSocket surface.
@@ -87,12 +107,19 @@ func New(r *rig.Rig, st *store.Store, opts Options, log *slog.Logger) *Server {
 	r.Bus().Subscribe(s.hub.publish)
 	s.sats.OnChange(func(what string) { s.changed(what, "synced", 0) })
 	s.tracker.SetOnUpdate(func(st tracker.Status) { s.hub.broadcast("tracking", st) })
+	if opts.Audio != nil {
+		opts.Audio.SetOnStatus(func(st audio.Status) {
+			if s.hub.clientCount() > 0 {
+				s.hub.broadcast("audio", st)
+			}
+		})
+	}
 	s.routes()
 	return s
 }
 
 // Handler returns the root HTTP handler.
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler { return s.guard(s.mux) }
 
 func (s *Server) routes() {
 	m := s.mux
@@ -141,6 +168,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/civ", s.postCIV)
 	s.catalogRoutes()
 	s.satRoutes()
+	s.audioRoutes()
+	s.tncRoutes()
 	m.HandleFunc("GET /ws", s.hub.serveWS)
 	if s.opts.UI != nil {
 		m.Handle("GET /", s.opts.UI)

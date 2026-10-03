@@ -241,3 +241,9 @@ func TestLegacyPresetsMigrated(t *testing.T) {
 		t.Fatalf("repeaters: %s", b)
 	}
 }
+
+func TestStrayArgumentRejected(t *testing.T) {
+	if code := run([]string{"--fake-rig", "audio-playback", "hw:CARD=CODEC"}); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+}

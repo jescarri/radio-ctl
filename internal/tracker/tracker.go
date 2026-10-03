@@ -582,7 +582,12 @@ func (t *Tracker) followOperator() {
 	if t.o.Simulate || t.lastDown == 0 {
 		return
 	}
-	readUp := !t.tp.ReceiveOnly() && !t.tp.SameBand() && t.lastUp != 0
+	// The uplink is read back (a select/read/restore of its receiver) only
+	// where turning the TX dial is followed: a linear passband. On FM the
+	// radio's transceive reports, filed by band, are enough to notice another
+	// program taking the uplink.
+	readUp := !t.tp.Single() && t.lastUp != 0
+	cacheUp := !readUp && !t.tp.ReceiveOnly() && !t.tp.SameBand() && t.lastUp != 0
 	var down, up uint64
 	err := t.o.Rig.Do(func(s *rig.Session) error {
 		var err error
@@ -606,8 +611,11 @@ func (t *Tracker) followOperator() {
 			up = snap.Bands[t.upBand.String()].FreqHz
 		}
 	}
+	if cacheUp {
+		up = t.o.Rig.Snapshot().Bands[t.upBand.String()].FreqHz
+	}
 	movedDown := down != 0 && absDiff(down, t.lastDown) > 5
-	movedUp := readUp && up != 0 && absDiff(up, t.lastUp) > 5
+	movedUp := (readUp || cacheUp) && up != 0 && absDiff(up, t.lastUp) > 5
 	switch {
 	case movedDown:
 		// Back out the Doppler that was applied to find the satellite-frame

@@ -178,6 +178,35 @@ func (st *state) entry(v VFO) *vfoEntry {
 	return e
 }
 
+// receiverFor picks the receiver a transceive frequency belongs to. The
+// broadcast does not say which receiver's dial moved; it is filed under the
+// selected one unless that receiver is on another band and the other one is
+// on this frequency's band (MAIN and SUB are always on different bands on the
+// IC-910, so the band identifies the receiver).
+func (st *state) receiverFor(v VFO, hz uint64) VFO {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	cur := bandOfVFO(v)
+	if cur == VFONone {
+		cur = st.band
+	}
+	if cur != VFOMain && cur != VFOSub {
+		return v
+	}
+	other := VFOMain
+	if cur == VFOMain {
+		other = VFOSub
+	}
+	same := func(key string) bool {
+		d := st.display[key]
+		return d != nil && d.FreqHz != 0 && d.FreqHz/100_000_000 == hz/100_000_000
+	}
+	if !same(cur.String()) && same(other.String()) {
+		return other
+	}
+	return v
+}
+
 func (st *state) setFreq(v VFO, hz uint64) {
 	st.mu.Lock()
 	st.entry(v).Freq = hz
