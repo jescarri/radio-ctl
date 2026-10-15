@@ -164,21 +164,55 @@ The CI-V cable is a DIY FTDI build ([DK9JC IC-2730 USB interface](https://www.dk
 - **MAIN SQL (DATA MAIN pin 6) → CTS#**. CTS# is usually on the breakout's header.
 - **SUB SQL (DATA SUB pin 6) → DSR#** (FT232RL SSOP pin 9), or DCD# (pin 10). Mini breakouts often expose only DTR/RX/TX/VCC/CTS/GND. If so, solder a thin wire to the chip pin, or to the board pad if there is one. Check the pin numbers against the [FT232R datasheet](https://ftdichip.com/wp-content/uploads/2020/08/DS_FT232R.pdf).
 
-**Why a transistor buffer is needed.** SQL is 0 V when the squelch is open and +8 V when closed. The radio specs the equivalent ACC SQLS line as weak: *"more than 6.0 V / 100 µA"* when closed (manual p. 13). That is too high to feed a 3.3 V FTDI input directly and too weak to drive an opto LED. One NPN per band shifts the level and inverts it, drawing about 75 µA from SQL:
+**Why a transistor buffer is needed.** SQL is 0 V when the squelch is open and +8 V when closed. The radio specs the equivalent ACC SQLS line as weak: *"more than 6.0 V / 100 µA"* when closed (manual p. 13). That is too high to feed a 3.3 V FTDI input directly and too weak to drive an opto LED. **One identical NPN buffer per band** shifts the level and inverts it, drawing about 75 µA from SQL.
+
+**Build two copies of this circuit** — one for MAIN, one for SUB. They are wired the same way; only the two endpoints differ (see the table below). Each copy has its own three resistors and its own BC547.
+
+#### The circuit (one band shown)
+
+Signal enters at the left (radio DATA socket) and leaves at the top-right (FTDI input). There are exactly **three nodes**, marked `●`:
 
 ```
-                                                      FTDI VCC (3.3 V)
-                                                            │
-                                                     R_PU [ 10 kΩ ]
-                                                            │
-  IC-910H DATA pin 6 (SQL) ──[ R_B 100 kΩ ]──●──▶ B         │
-                                             │      BC547 C ●──────▶ CTS# (MAIN) / DSR# (SUB)
-                                     R_BE [ 100 kΩ ]  E
-                                             │      │
-  IC-910H DATA pin 2 (GND) ──────────────────●──────●──────────────── FTDI GND
+                                       FTDI VCC (3.3 V)
+                                             │
+                                       [ R_PU 10 kΩ ]
+                                             │
+                        COLLECTOR node ──────●───────────▶  FTDI input
+                                             │               (CTS# for MAIN,
+                                           C │                DSR# for SUB)
+   DATA pin 6  ──[ R_B 100 kΩ ]── BASE ──●── B ( BC547 )
+   (SQL: 0/+8 V)                  node    │        E
+                                          │        │
+                                  [ R_BE 100 kΩ ]  │
+                                          │        │
+   DATA pin 2  ───────────────────────────●────────●────────▶  FTDI GND
+   (GND)                            GROUND rail
 ```
 
-BC547 TO-92 pinout: **flat face toward you, legs down: C – B – E** (left to right).
+#### What connects to what
+
+| Wire | From (radio end) | To (FTDI / parts end) |
+|---|---|---|
+| SQL in | DATA pin 6 (SQL) | one end of **R_B** |
+| BASE node | R_B other end | transistor **Base** + top of **R_BE** |
+| COLLECTOR node | transistor **Collector** | bottom of **R_PU** + the **FTDI input** (CTS# or DSR#) |
+| VCC | top of **R_PU** | **FTDI VCC (3.3 V)** |
+| **GROUND rail** | DATA pin 2 (GND) | transistor **Emitter** + bottom of **R_BE** + **FTDI GND** |
+
+#### Where the grounds are (the part that trips people up)
+
+There is **one single ground rail** for each buffer. Four things land on it, and they are all the same node:
+
+1. **DATA pin 2** (the radio's DATA-socket ground),
+2. the transistor's **Emitter**,
+3. the **bottom of R_BE**,
+4. **FTDI GND** (the ground of the CI-V/FTDI board).
+
+Tie all four together. **No separate ground wire is needed between the radio and the FTDI board for the squelch signal** — the radio's DATA ground and the CI-V board's ground are already the same chassis ground (they share the rig), so bonding them at the buffer closes the loop. Run one ground wire from DATA pin 2 to the buffer's ground rail, and one from that rail to FTDI GND.
+
+> **MAIN and SUB each have their own DATA pin 2.** Use MAIN's pin 2 as the ground for the MAIN buffer and SUB's pin 2 for the SUB buffer; both still end at the common FTDI GND. Because everything is one chassis ground, you may instead run a single ground back to FTDI GND if that is tidier — electrically it is the same node.
+
+BC547 TO-92 pinout: **flat face toward you, legs down: C – B – E** (left to right). So the left leg is the Collector (→ COLLECTOR node), the middle is the Base (→ BASE node), the right is the Emitter (→ GROUND rail).
 
 | Squelch | SQL pin 6 | Transistor | FTDI pin | Linux `TIOCM_CTS`/`TIOCM_DSR` |
 |---|---|---|---|---|
