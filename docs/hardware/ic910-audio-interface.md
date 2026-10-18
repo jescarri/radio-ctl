@@ -1,6 +1,6 @@
 # IC-910H ↔ computer audio interface — connectivity proposal
 
-Status: **Proposed** · rev 2, 2026-10-02 (simplified: 1200 bps AFSK + voice only; 9600 deferred)
+Status: **Proposed** · rev 3, 2026-10-15 (squelch buffer bench-validated; software implementation spec'd)
 Related: [ADR-0001 Direwolf integration](../adr/0001-direwolf-integration.md),
 [ADR-0002 Audio streaming](../adr/0002-audio-streaming-webrtc.md)
 
@@ -164,26 +164,67 @@ The CI-V cable is a DIY FTDI build ([DK9JC IC-2730 USB interface](https://www.dk
 - **MAIN SQL (DATA MAIN pin 6) → CTS#**. CTS# is usually on the breakout's header.
 - **SUB SQL (DATA SUB pin 6) → DSR#** (FT232RL SSOP pin 9), or DCD# (pin 10). Mini breakouts often expose only DTR/RX/TX/VCC/CTS/GND. If so, solder a thin wire to the chip pin, or to the board pad if there is one. Check the pin numbers against the [FT232R datasheet](https://ftdichip.com/wp-content/uploads/2020/08/DS_FT232R.pdf).
 
-**Why a transistor buffer is needed.** SQL is 0 V when the squelch is open and +8 V when closed. The radio specs the equivalent ACC SQLS line as weak: *"more than 6.0 V / 100 µA"* when closed (manual p. 13). That is too high to feed a 3.3 V FTDI input directly and too weak to drive an opto LED. One NPN per band shifts the level and inverts it, drawing about 75 µA from SQL:
+**Why a transistor buffer is needed.** SQL is 0 V when the squelch is open and +8 V when closed. The radio specs the equivalent ACC SQLS line as weak: *"more than 6.0 V / 100 µA"* when closed (manual p. 13). That is too high to feed a 3.3 V FTDI input directly and too weak to drive an opto LED. **One identical NPN buffer per band** shifts the level and inverts it, drawing about 75 µA from SQL.
+
+**Build two copies of this circuit** — one for MAIN, one for SUB. They are wired the same way; only the two endpoints differ (see the table below). Each copy has its own three resistors and its own BC547.
+
+#### The circuit (one band shown)
+
+Signal enters at the left (radio DATA socket) and leaves at the top-right (FTDI input). There are exactly **three nodes**, marked `●`:
 
 ```
-                                                      FTDI VCC (3.3 V)
-                                                            │
-                                                     R_PU [ 10 kΩ ]
-                                                            │
-  IC-910H DATA pin 6 (SQL) ──[ R_B 100 kΩ ]──●──▶ B         │
-                                             │      BC547 C ●──────▶ CTS# (MAIN) / DSR# (SUB)
-                                     R_BE [ 100 kΩ ]  E
-                                             │      │
-  IC-910H DATA pin 2 (GND) ──────────────────●──────●──────────────── FTDI GND
+                                       FTDI VCC (3.3 V)
+                                             │
+                                       [ R_PU 10 kΩ ]
+                                             │
+                        COLLECTOR node ──────●───────────▶  FTDI input
+                                             │               (CTS# for MAIN,
+                                           C │                DSR# for SUB)
+   DATA pin 6  ──[ R_B 100 kΩ ]── BASE ──●── B ( BC547 )
+   (SQL: 0/+8 V)                  node    │        E
+                                          │        │
+                                  [ R_BE 100 kΩ ]  │
+                                          │        │
+   DATA pin 2  ───────────────────────────●────────●────────▶  FTDI GND
+   (GND)                            GROUND rail
 ```
 
-BC547 TO-92 pinout: **flat face toward you, legs down: C – B – E** (left to right).
+#### What connects to what
+
+| Wire | From (radio end) | To (FTDI / parts end) |
+|---|---|---|
+| SQL in | DATA pin 6 (SQL) | one end of **R_B** |
+| BASE node | R_B other end | transistor **Base** + top of **R_BE** |
+| COLLECTOR node | transistor **Collector** | bottom of **R_PU** + the **FTDI input** (CTS# or DSR#) |
+| VCC | top of **R_PU** | **FTDI VCC (3.3 V)** |
+| **GROUND rail** | DATA pin 2 (GND) | transistor **Emitter** + bottom of **R_BE** + **FTDI GND** |
+
+#### Where the grounds are (the part that trips people up)
+
+There is **one single ground rail** for each buffer. Four things land on it, and they are all the same node:
+
+1. **DATA pin 2** (the radio's DATA-socket ground),
+2. the transistor's **Emitter**,
+3. the **bottom of R_BE**,
+4. **FTDI GND** (the ground of the CI-V/FTDI board).
+
+Tie all four together. **No separate ground wire is needed between the radio and the FTDI board for the squelch signal** — the radio's DATA ground and the CI-V board's ground are already the same chassis ground (they share the rig), so bonding them at the buffer closes the loop. Run one ground wire from DATA pin 2 to the buffer's ground rail, and one from that rail to FTDI GND.
+
+> **MAIN and SUB each have their own DATA pin 2.** Use MAIN's pin 2 as the ground for the MAIN buffer and SUB's pin 2 for the SUB buffer; both still end at the common FTDI GND. Because everything is one chassis ground, you may instead run a single ground back to FTDI GND if that is tidier — electrically it is the same node.
+
+BC547 TO-92 pinout: **flat face toward you, legs down: C – B – E** (left to right). So the left leg is the Collector (→ COLLECTOR node), the middle is the Base (→ BASE node), the right is the Emitter (→ GROUND rail).
 
 | Squelch | SQL pin 6 | Transistor | FTDI pin | Linux `TIOCM_CTS`/`TIOCM_DSR` |
 |---|---|---|---|---|
 | **Closed** (no signal) | +8 V | on | low | **set** |
 | **Open** (signal) | 0 V | off | high (pull-up) | **clear** |
+
+**Two inversions, one result.** The signal flips polarity twice on the way to software, and both flips are intended:
+
+1. The radio's SQL is already "backwards" — **0 V = open** (signal present), **+8 V = closed** (quiet).
+2. The common-emitter stage inverts again — base high → collector low.
+
+Net: **a present signal pulls the FTDI input HIGH**, which the FT232R / `ftdi_sio` driver reports as `TIOCM_CTS` (or `TIOCM_DSR`) **clear**. So the software predicate is `squelchOpen := bits & unix.TIOCM_CTS == 0` for MAIN and `bits & unix.TIOCM_DSR == 0` for SUB. The `invert` flag (below) exists because a given FTDI clone can report the opposite TTL sense; the bench run sets the default.
 
 - The radio's DATA ground and CI-V ground are the same chassis ground, so no isolation is needed.
 - **Transistor: BC547** (NPN, 45 V, 100 mA, hFE ≥ 110). BC548/549/550 also work. Don't use the BC517: it's a Darlington, its ≈ 0.8–1 V saturation voltage is too close to the FTDI logic-low limit. BC337 works but is oversized. BC327/556/557/558 are PNP and don't fit this circuit.
@@ -191,13 +232,59 @@ BC547 TO-92 pinout: **flat face toward you, legs down: C – B – E** (left to 
   - **R_B 100 kΩ** (base series). Base current = (8 − 0.65) / 100 k ≈ 70 µA, inside the radio's 100 µA SQL rating. Even if SQL sags to the 6 V spec minimum, base current stays around 50 µA.
   - **R_BE 100 kΩ** (base to emitter). Holds the transistor off when the cable is unplugged and adds noise immunity. Optionally add 1 nF across it as well, for RF immunity near a 100 W rig.
   - **R_PU 10 kΩ** (collector pull-up to FTDI VCC). Collector current = 3.3 V / 10 k ≈ 0.33 mA. That needs hFE ≥ 5, against the BC547's minimum of 110, so the transistor saturates hard (≈ 0.1 V, a clean logic low).
-- **Software:**
-  - `internal/transport` gets a `ModemStatus()` reader on the already-open CI-V port. It blocks on `TIOCMIWAIT` for CTS and DSR changes, with a fallback that polls `TIOCMGET` every 10 ms.
-  - It publishes `squelch` events per band on the existing `Bus`.
-  - It sends **zero CI-V traffic** and never touches RTS/DTR.
-  - The FTDI reports modem-status changes within its USB latency timer, 16 ms by default. That can be cut to 1 ms with `/sys/bus/usb-serial/devices/ttyUSB0/latency_timer`, which also speeds up CI-V replies.
-  - Polarity is configurable (`invert`) and is confirmed on the bench (§8).
+#### Software implementation (`internal/transport` + `internal/rig`)
+
+The reader rides on the CI-V port that `transport.Serial` already holds open (`internal/transport/serial.go`). `golang.org/x/sys/unix` is already a dependency there (`ConfigureRaw` uses it), so no new imports at the module level.
+
+1. **Read the lines — no CI-V traffic, no RTS/DTR writes.** Add a method on `Serial` that reads its fd:
+
+   ```go
+   // ModemStatus reports (mainOpen, subOpen). Caller holds no CI-V transaction.
+   func (s *Serial) ModemStatus() (bool, bool, error) {
+       bits, err := unix.IoctlGetInt(s.fd(), unix.TIOCMGET) // fd from the open Link
+       if err != nil { return false, false, err }
+       main := bits&unix.TIOCM_CTS == 0 // HIGH pin => signal present (see "two inversions")
+       sub  := bits&unix.TIOCM_DSR == 0
+       if s.InvertMain { main = !main }
+       if s.InvertSub  { sub  = !sub  }
+       return main, sub, nil
+   }
+   ```
+
+2. **Block on edges, don't busy-poll.** A goroutine sleeps inside `TIOCMIWAIT` and only calls `TIOCMGET` when it returns:
+
+   ```go
+   // wait for a change on either line (returns when CTS or DSR flips)
+   _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd),
+       uintptr(unix.TIOCMIWAIT), uintptr(unix.TIOCM_CTS|unix.TIOCM_DSR))
+   ```
+
+   Fall back to a 10 ms `TIOCMGET` poll where `TIOCMIWAIT` is unsupported. Either way, debounce: only publish when a band's boolean actually changes.
+
+3. **Polarity.** The predicate is `bits & TIOCM_CTS == 0` (MAIN) / `bits & TIOCM_DSR == 0` (SUB), per the truth table above. `InvertMain` / `InvertSub` config flags flip each band independently; their defaults come from the bench run (§8).
+
+4. **Publish per band on the existing bus** (`internal/rig/bus.go` — `EventDCD` is already the `"squelch"` kind):
+
+   ```go
+   bus.Publish(rig.Event{Kind: rig.EventDCD, VFO: "MAIN", On: ptrB(mainOpen), Source: "radio"})
+   ```
+
+   The WS layer already forwards `squelch` events; the WebRTC per-band gate (ADR-0002 §1) subscribes and opens/closes each track, **bypassed in satellite mode**.
+
+5. **Stay independent of CAT.** This path shares only the fd with the CI-V link — it must never call `Transceive` and must not reuse `GetDCD`/`15 01`, which reports only the *selected* band (manual p. 79).
+
+6. **Latency.** The FT232R reports a modem-status change within its USB latency timer (16 ms default). Drop it to 1 ms via `/sys/bus/usb-serial/devices/ttyUSB0/latency_timer` for snappier gating; this also speeds up CI-V replies.
+
 - **Fallback, if the FTDI inputs can't be wired:** a software noise squelch on the captured audio. It measures hiss energy at about 2.5–3.5 kHz per band, with hysteresis and roughly 300 ms of hang time. FM only; SSB defaults to gate off.
+
+#### Bench validation (2026-10-15)
+
+One buffer was built on a protoboard and driven from a function generator (**≈9 V p-p square, 10 kHz**) into the base, standing in for the SQL line. Scope capture: [`SDS00001.png`](SDS00001.png) — CH1 (yellow) = input at the base, CH2 (magenta) = collector output.
+
+- **Inversion confirmed — and it is correct.** CH2 is 180° out of phase with CH1: input high → output low, input low → output high. That is the common-emitter stage behaving exactly as designed; the collector output is *meant* to invert (this is the second of the two inversions above, and the software predicate already accounts for it). CH1 period 100 µs = 10 kHz, matching the generator.
+- **Topology is right.** An emitter-follower would have shown the *same* phase; the inversion proves the output is taken from the collector, not the emitter.
+- **Level still to be confirmed with the pull-up powered.** In this capture CH2 swings only ≈88 mV p-p — far below a logic swing. That is consistent with the collector pull-up (R_PU) **not** tied to the FTDI VCC during the test, so the trace is coupling, not the real logic output. With R_PU to a real 3.3 / 5 V rail the collector must swing nearly rail-to-rail (≈0.1 V low, VCC high). Re-measure powered before trusting the line — §8 step 2 checks this.
+- **End-to-end polarity** (radio SQL → `TIOCM_CTS`/`TIOCM_DSR` sense) was **not** exercised by this generator test, which covered only the transistor. Confirm it against the live rig per §8 and set the `invert` default from that result.
 
 **Satellite mode: always open.** In satellite mode the gate is bypassed on both tracks. radio-ctl knows it is in satellite mode from CI-V `1A 07` (answered by this unit) or from an active tracker session. Weak transponder and downlink signals must never be chopped. radio-ctl does **not** change the radio's own SQL setting, because DATA AF OUT ignores it anyway. The UI also offers a per-band "gate off" override.
 
@@ -238,7 +325,7 @@ Pin 3 hardware PTT can be added later if CAT keying ever proves too slow.
 2. **RX:** run `arecord -D hw:CARD=CODEC -f S16_LE -r 48000 -c 2 -d 5 rx.wav`.
    - Confirm L = MAIN, R = SUB, and no clipping.
    - Tune both bands to 144.390 and confirm Direwolf decodes on channels 0 and 1.
-   - **Squelch lines:** with radio-ctl running, open and close each band's squelch with the knob. Confirm the MAIN and SUB `squelch` events flip and the polarity is correct. Measure pin 6 with a DMM first: about 8 V closed and 0 V open, before connecting the transistor. Then check the FTDI pin: ≈ 0.1 V when closed and ≈ 3.3 V when open.
+   - **Squelch lines:** the buffer's inversion is already validated on the protoboard (§4, *Bench validation*); this step confirms the powered levels and end-to-end polarity. With radio-ctl running, open and close each band's squelch with the knob. Confirm the MAIN and SUB `squelch` events flip and the polarity is correct (set the `invert` default from what you see). Measure pin 6 with a DMM first: about 8 V closed and 0 V open, before connecting the transistor. Then check the FTDI pin **with R_PU powered**: ≈ 0.1 V when closed and ≈ 3.3 V when open (a near-rail swing — not the ≈88 mV seen unpowered on the bench).
    - (Only if using the software fallback.) Record about 10 s of no-signal hiss and 10 s of a full-quieting FM carrier on each band. Confirm the 2.5–3.5 kHz band energy drops clearly with the carrier present. This sets the default software-squelch threshold.
 3. **TX, into a dummy load only:**
    1. Confirm pin 1 sees ≤ 0.32 V p-p at full software level.
