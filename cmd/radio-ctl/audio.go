@@ -26,6 +26,8 @@ type audioFlags struct {
 	capture, playback, backend  string
 	squelch                     string
 	squelchInvert               bool
+	invertMain, invertSub       bool
+	ftdiLatency                 int
 	softDBFS                    float64
 	tncDir, direwolfBin         string
 	tncUDPPort, tncAGW, tncKISS int
@@ -39,8 +41,11 @@ func (a *audioFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&a.capture, "audio-capture", "", `receive device: L = MAIN, R = SUB (e.g. hw:CARD=CODEC; "fake" = synthetic receivers; empty disables audio)`)
 	fs.StringVar(&a.playback, "audio-playback", "", `TX device, Line-Out L → DATA IN (e.g. hw:CARD=CODEC; "fake" discards; empty = receive-only)`)
 	fs.StringVar(&a.backend, "audio-backend", "alsa", "alsa (pure-Go ioctls, hw: devices) or exec (arecord/aplay, any ALSA name)")
-	fs.StringVar(&a.squelch, "squelch", audio.SquelchSoftware, "per-band squelch source for the browser gate: software (hiss detector), ftdi (CI-V cable CTS=MAIN, DSR=SUB) or off")
-	fs.BoolVar(&a.squelchInvert, "squelch-invert", false, "invert the FTDI squelch line polarity")
+	fs.StringVar(&a.squelch, "squelch", audio.SquelchSoftware, "per-band squelch source for the browser gate: software (hiss detector, FM only), hardware (the radio's DATA pin 6 SQL lines via the CI-V cable's FTDI: CTS=MAIN, DSR=SUB; alias ftdi) or off")
+	fs.BoolVar(&a.squelchInvert, "squelch-invert", false, "hardware squelch: invert the polarity of both lines")
+	fs.BoolVar(&a.invertMain, "squelch-invert-main", false, "hardware squelch: invert the MAIN (CTS) line only")
+	fs.BoolVar(&a.invertSub, "squelch-invert-sub", false, "hardware squelch: invert the SUB (DSR) line only")
+	fs.IntVar(&a.ftdiLatency, "ftdi-latency", 0, "hardware squelch: set the CI-V cable's FTDI latency timer to this many ms (1 = snappiest gate; 0 leaves it; needs write access to sysfs)")
 	fs.Float64Var(&a.softDBFS, "sw-squelch-dbfs", -45, "software squelch: 2.5–3.5 kHz hiss level (dBFS) above which a band is closed")
 	fs.StringVar(&a.tncDir, "tnc-dir", "", "Direwolf's working directory: direwolf.conf and the TX FIFO (default: tnc/ next to --db)")
 	fs.StringVar(&a.direwolfBin, "direwolf", "direwolf", "Direwolf binary (≥ 1.7)")
@@ -53,6 +58,23 @@ func (a *audioFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&a.webrtcPublicIP, "webrtc-public-ip", "", "comma-separated addresses to advertise instead of the host's (NAT/containers)")
 	fs.DurationVar(&a.voiceTOT, "voice-tot", 180*time.Second, "voice transmit time-out timer")
 	fs.DurationVar(&a.dataTOT, "data-tot", 30*time.Second, "TNC transmit time-out timer")
+}
+
+// validate normalises the squelch source and checks the flags that can be
+// judged before anything is opened. fakeRig: no serial port, so no FTDI lines.
+func (a *audioFlags) validate(fakeRig bool) error {
+	sq, err := audio.ParseSquelch(a.squelch)
+	if err != nil {
+		return fmt.Errorf("--squelch: %w", err)
+	}
+	a.squelch = sq
+	if sq == audio.SquelchFTDI && fakeRig && a.capture != "" {
+		return errors.New("--squelch hardware reads the CI-V cable's FTDI lines; it needs --device, not --fake-rig")
+	}
+	if a.ftdiLatency < 0 || a.ftdiLatency > 255 {
+		return errors.New("--ftdi-latency must be 0 (leave) or 1..255 ms")
+	}
+	return nil
 }
 
 // audioStack is everything the audio flags built.
@@ -100,10 +122,8 @@ func startAudio(ctx context.Context, f audioFlags, r *rig.Rig, tr transport.Tran
 		}
 		return nil, nil
 	}
-	if f.squelch == audio.SquelchFTDI {
-		if _, ok := tr.(transport.ModemReader); !ok {
-			return nil, errors.New("--squelch ftdi needs a serial --device (the FTDI CI-V cable)")
-		}
+	if _, ok := tr.(transport.ModemReader); f.squelch == audio.SquelchFTDI && !ok {
+		return nil, errors.New("--squelch hardware needs a serial --device (the FTDI CI-V cable)")
 	}
 
 	cfg := audio.Config{
@@ -147,12 +167,33 @@ func startAudio(ctx context.Context, f audioFlags, r *rig.Rig, tr transport.Tran
 
 	if f.squelch == audio.SquelchFTDI {
 		mr := tr.(transport.ModemReader)
-		lines := transport.SquelchLines{Invert: f.squelchInvert}
+		if f.ftdiLatency != 0 {
+			if s, ok := tr.(*transport.Serial); ok {
+				if err := transport.SetLatencyTimer(s.Path, f.ftdiLatency); err != nil {
+					log.Warn("squelch: FTDI latency timer unchanged", "err", err)
+				} else {
+					log.Info("squelch: FTDI latency timer set", "ms", f.ftdiLatency)
+				}
+			}
+		}
+		lines := transport.SquelchLines{
+			InvertMain: f.squelchInvert != f.invertMain,
+			InvertSub:  f.squelchInvert != f.invertSub,
+		}
 		go func() {
+			first := true
 			for ctx.Err() == nil {
-				err := transport.WatchSquelch(ctx, mr, lines, func(m, s bool) {
+				err := transport.WatchSquelch(ctx, mr, lines, func(m, s bool, bits int) {
 					st.hub.SetSquelch(audio.Main, m)
 					st.hub.SetSquelch(audio.Sub, s)
+					// The raw line states are what the bench check (hardware
+					// doc §8) compares against the meter.
+					cts, dsr := lines.Lines(bits)
+					lvl := slog.LevelDebug
+					if first {
+						lvl, first = slog.LevelInfo, false
+					}
+					log.Log(ctx, lvl, "squelch: FTDI lines", "main_open", m, "sub_open", s, "cts", cts, "dsr", dsr)
 				})
 				if err != nil && ctx.Err() == nil {
 					log.Warn("squelch: FTDI lines unreadable, retrying", "err", err)

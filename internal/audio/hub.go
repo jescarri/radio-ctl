@@ -2,7 +2,9 @@ package audio
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +20,20 @@ const (
 	// SquelchOff: no squelch; the gates are always open.
 	SquelchOff = "off"
 )
+
+// ParseSquelch validates a squelch source name. "hardware" is accepted as
+// an alias of SquelchFTDI (the radio's own per-band squelch lines).
+func ParseSquelch(s string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case SquelchFTDI, "hardware", "hw":
+		return SquelchFTDI, nil
+	case SquelchSoftware, "sw":
+		return SquelchSoftware, nil
+	case SquelchOff:
+		return SquelchOff, nil
+	}
+	return "", fmt.Errorf("unknown squelch source %q (hardware, software or off)", s)
+}
 
 // Gate overrides, per band.
 const (
@@ -129,9 +145,9 @@ func New(cfg Config) *Hub {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
-	switch cfg.Squelch {
-	case SquelchFTDI, SquelchSoftware, SquelchOff:
-	default:
+	if sq, err := ParseSquelch(cfg.Squelch); err == nil {
+		cfg.Squelch = sq
+	} else {
 		cfg.Squelch = SquelchSoftware
 	}
 	h := &Hub{cfg: cfg, log: cfg.Log, taps: map[*Tap]struct{}{}, override: [2]string{GateAuto, GateAuto}}

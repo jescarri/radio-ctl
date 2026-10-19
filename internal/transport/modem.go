@@ -3,6 +3,10 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -64,9 +68,11 @@ func (s *Serial) WaitModemChange(mask int) error {
 // SquelchLines maps the two squelch inputs to bands.
 type SquelchLines struct {
 	Main, Sub int // TIOCM_* bit per band (default CTS, DSR)
-	// Invert flips the polarity. Default (NPN buffer, hardware doc §4): the
-	// line is asserted (pin low) while the radio's squelch is closed.
-	Invert bool
+	// InvertMain and InvertSub flip each band's polarity independently.
+	// Default (NPN buffer, hardware doc §4): the line is asserted (pin low)
+	// while the radio's squelch is closed. A given FTDI clone may report
+	// the opposite sense; the bench run (hardware doc §8) sets these.
+	InvertMain, InvertSub bool
 	// Poll is the TIOCMGET interval used when TIOCMIWAIT is unsupported
 	// (default 10 ms).
 	Poll time.Duration
@@ -90,17 +96,27 @@ func (c SquelchLines) Open(lines int) (main, sub bool) {
 	c = c.withDefaults()
 	main = lines&c.Main == 0
 	sub = lines&c.Sub == 0
-	if c.Invert {
-		main, sub = !main, !sub
+	if c.InvertMain {
+		main = !main
+	}
+	if c.InvertSub {
+		sub = !sub
 	}
 	return
+}
+
+// Lines reports the raw TIOCM bits of the squelch inputs (for commissioning
+// logs: "CTS set" is easier to check with a meter than "MAIN open").
+func (c SquelchLines) Lines(lines int) (cts, dsr bool) {
+	c = c.withDefaults()
+	return lines&c.Main != 0, lines&c.Sub != 0
 }
 
 // WatchSquelch calls fn with the initial squelch state and after every
 // change, until ctx is done or the port fails. It blocks in TIOCMIWAIT, and
 // falls back to polling TIOCMGET where the driver lacks it. A blocked
 // TIOCMIWAIT returns when the port closes; ctx is checked after every wake.
-func WatchSquelch(ctx context.Context, mr ModemReader, cfg SquelchLines, fn func(main, sub bool)) error {
+func WatchSquelch(ctx context.Context, mr ModemReader, cfg SquelchLines, fn func(main, sub bool, lines int)) error {
 	cfg = cfg.withDefaults()
 	mask := cfg.Main | cfg.Sub
 	lines, err := mr.ModemLines()
@@ -108,7 +124,7 @@ func WatchSquelch(ctx context.Context, mr ModemReader, cfg SquelchLines, fn func
 		return err
 	}
 	m, s := cfg.Open(lines)
-	fn(m, s)
+	fn(m, s, lines)
 	poll := false
 	for ctx.Err() == nil {
 		if !poll {
@@ -135,10 +151,36 @@ func WatchSquelch(ctx context.Context, mr ModemReader, cfg SquelchLines, fn func
 		}
 		if nm, ns := cfg.Open(lines); nm != m || ns != s {
 			m, s = nm, ns
-			fn(m, s)
+			fn(m, s, lines)
 		}
 	}
 	return nil
 }
+
+// SetLatencyTimer sets the FTDI USB latency timer of the usb-serial device
+// behind path (a /dev/ttyUSBn node or a /dev/serial/by-id symlink) to ms
+// milliseconds. The FT232R reports modem-status changes, and CI-V replies,
+// within this timer (16 ms default); 1 ms makes the squelch gate snappier
+// (hardware doc §4). Writing sysfs usually needs root or a udev rule:
+//
+//	ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", ATTR{latency_timer}="1"
+func SetLatencyTimer(path string, ms int) error {
+	if ms < 1 || ms > 255 {
+		return fmt.Errorf("transport: latency timer %d ms out of range (1..255)", ms)
+	}
+	dev, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	attr := filepath.Join(sysUSBSerial, filepath.Base(dev), "latency_timer")
+	if err := os.WriteFile(attr, []byte(strconv.Itoa(ms)+"\n"), 0); err != nil {
+		return fmt.Errorf("transport: set FTDI latency timer: %w", err)
+	}
+	return nil
+}
+
+// sysUSBSerial is where usb-serial exposes per-port attributes (a variable
+// for tests).
+var sysUSBSerial = "/sys/bus/usb-serial/devices"
 
 var _ ModemReader = (*Serial)(nil)

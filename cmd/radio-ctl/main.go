@@ -144,6 +144,10 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "radio-ctl: --tls-cert and --tls-key go together")
 		return 2
 	}
+	if err := af.validate(*fake); err != nil {
+		fmt.Fprintln(os.Stderr, "radio-ctl:", err)
+		return 2
+	}
 
 	guards := []transport.Guard{}
 	if *readOnly {

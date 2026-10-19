@@ -2,6 +2,8 @@ package transport
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -53,9 +55,16 @@ func TestSquelchLinesPolarity(t *testing.T) {
 	if m, s := c.Open(0); !m || !s {
 		t.Fatal("deasserted lines read as closed")
 	}
-	c.Invert = true
-	if m, s := c.Open(0); m || s {
-		t.Fatal("invert ignored")
+	c.InvertMain = true
+	if m, s := c.Open(0); m || !s {
+		t.Fatal("InvertMain must flip MAIN only")
+	}
+	c.InvertMain, c.InvertSub = false, true
+	if m, s := c.Open(0); !m || s {
+		t.Fatal("InvertSub must flip SUB only")
+	}
+	if cts, dsr := c.Lines(LineCTS); !cts || dsr {
+		t.Fatal("raw line report")
 	}
 }
 
@@ -67,7 +76,7 @@ func TestWatchSquelch(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- WatchSquelch(ctx, fm, SquelchLines{Poll: time.Millisecond}, func(m, s bool) { got <- st{m, s} })
+			done <- WatchSquelch(ctx, fm, SquelchLines{Poll: time.Millisecond}, func(m, s bool, _ int) { got <- st{m, s} })
 		}()
 		expect := func(want st) {
 			t.Helper()
@@ -92,5 +101,37 @@ func TestWatchSquelch(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSetLatencyTimer(t *testing.T) {
+	dir := t.TempDir()
+	old := sysUSBSerial
+	sysUSBSerial = filepath.Join(dir, "sys")
+	defer func() { sysUSBSerial = old }()
+	if err := os.MkdirAll(filepath.Join(sysUSBSerial, "ttyUSB0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	attr := filepath.Join(sysUSBSerial, "ttyUSB0", "latency_timer")
+	if err := os.WriteFile(attr, []byte("16\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A /dev/serial/by-id style symlink resolves to the ttyUSB node.
+	dev := filepath.Join(dir, "ttyUSB0")
+	if err := os.WriteFile(dev, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "usb-FTDI_FT232R_USB_UART-if00-port0")
+	if err := os.Symlink(dev, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetLatencyTimer(link, 1); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(attr); string(b) != "1\n" {
+		t.Fatalf("latency_timer = %q", b)
+	}
+	if SetLatencyTimer(link, 0) == nil || SetLatencyTimer(link, 256) == nil {
+		t.Fatal("out-of-range latency accepted")
 	}
 }

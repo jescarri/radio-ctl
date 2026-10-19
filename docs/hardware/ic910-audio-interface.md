@@ -12,7 +12,7 @@ Related: [ADR-0001 Direwolf integration](../adr/0001-direwolf-integration.md),
 | Sound card | **Behringer UCA202 or UCA222**. They are the same hardware; buy whichever is in stock. Keep the Syba as a spare. |
 | RX audio | **MAIN DATA pin 5 → Line-In LEFT**, **SUB DATA pin 5 → Line-In RIGHT**. Direct connection, no resistors, **no summing**. |
 | TX audio (data + voice) | Line-Out LEFT → **10 kΩ / 1 kΩ pad** → MAIN DATA pin 1 (DATA IN). |
-| PTT | **CAT (CI-V `1C 00 01`) through radio-ctl.** No extra hardware. |
+| PTT | ~~CAT (CI-V `1C 00 01`) through radio-ctl.~~ **Superseded (2026-10-18):** CI-V keys the carrier but the radio ignores DATA IN. Key by grounding DATA MAIN pin 3 through an RTS ∧ ¬DTR transistor gate; see [PTT correction](ic910-ptt-correction.md). |
 | Squelch | **Pin 6 (SQL) of each DATA socket → NPN buffer → the CI-V cable's FT232R inputs: MAIN → CTS#, SUB → DSR#.** This gives real per-band squelch with no CI-V traffic. It gates the browser stream outside satellite mode. (CI-V `15 01` only reports the selected band.) **In satellite mode the gate is bypassed and audio is always open.** |
 | Wires to solder | **MAIN: 4 (pins 1, 2, 5, 6)** · **SUB: 3 (pins 2, 5, 6)** + two NPN buffers to the FTDI board |
 | Radio setting | Front-panel set mode **"9600" = OFF** (1200 mode) — required for voice and AFSK through DATA IN. |
@@ -273,7 +273,9 @@ The reader rides on the CI-V port that `transport.Serial` already holds open (`i
 
 5. **Stay independent of CAT.** This path shares only the fd with the CI-V link — it must never call `Transceive` and must not reuse `GetDCD`/`15 01`, which reports only the *selected* band (manual p. 79).
 
-6. **Latency.** The FT232R reports a modem-status change within its USB latency timer (16 ms default). Drop it to 1 ms via `/sys/bus/usb-serial/devices/ttyUSB0/latency_timer` for snappier gating; this also speeds up CI-V replies.
+6. **Selecting it.** `--squelch hardware` (alias `ftdi`) uses these lines; `--squelch software` (the default) uses the hiss detector; `--squelch off` leaves both gates open. Polarity: `--squelch-invert` flips both lines, `--squelch-invert-main` / `--squelch-invert-sub` flip one. On start radio-ctl logs `squelch: FTDI lines main_open=… sub_open=… cts=… dsr=…` once at Info (every change at `--log-level debug`) for the §8 bench check. `--squelch hardware` with `--fake-rig` is rejected (no FTDI port).
+
+7. **Latency.** The FT232R reports a modem-status change within its USB latency timer (16 ms default). Drop it to 1 ms via `/sys/bus/usb-serial/devices/ttyUSB0/latency_timer` for snappier gating; this also speeds up CI-V replies. `--ftdi-latency 1` does this at start (it resolves `/dev/serial/by-id` links) but needs write access to sysfs; otherwise it warns and carries on. A udev rule avoids running as root: `ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", ATTR{latency_timer}="1"`.
 
 - **Fallback, if the FTDI inputs can't be wired:** a software noise squelch on the captured audio. It measures hiss energy at about 2.5–3.5 kHz per band, with hysteresis and roughly 300 ms of hang time. FM only; SSB defaults to gate off.
 
@@ -286,6 +288,8 @@ One buffer was built on a protoboard and driven from a function generator (**≈
 - **Level still to be confirmed with the pull-up powered.** In this capture CH2 swings only ≈88 mV p-p — far below a logic swing. That is consistent with the collector pull-up (R_PU) **not** tied to the FTDI VCC during the test, so the trace is coupling, not the real logic output. With R_PU to a real 3.3 / 5 V rail the collector must swing nearly rail-to-rail (≈0.1 V low, VCC high). Re-measure powered before trusting the line — §8 step 2 checks this.
 - **End-to-end polarity** (radio SQL → `TIOCM_CTS`/`TIOCM_DSR` sense) was **not** exercised by this generator test, which covered only the transistor. Confirm it against the live rig per §8 and set the `invert` default from that result.
 
+**Full bench validation without the radio (2026-10-18):** [validation report](validation-2026-10-18.md). Both squelch buffers drive the FTDI lines cleanly (±1 ms, no chatter, bands independent). The generator bench looked inverted against this doc's truth table, but **the live knob test showed radio-ctl's default polarity is correct** (no `--squelch-invert`): this IC-910H's SQL pin appears to be **high when open**, the reverse of the table above, and its DATA AF OUT went silent with the squelch closed. Both still need a DMM confirmation before this doc's tables are changed. The same report covers the RX/TX cable tests and the Direwolf loopback.
+
 **Satellite mode: always open.** In satellite mode the gate is bypassed on both tracks. radio-ctl knows it is in satellite mode from CI-V `1A 07` (answered by this unit) or from an active tracker session. Weak transponder and downlink signals must never be chopped. radio-ctl does **not** change the radio's own SQL setting, because DATA AF OUT ignores it anyway. The UI also offers a per-band "gate off" override.
 
 ## 5. Ground loops / RF
@@ -297,6 +301,8 @@ One buffer was built on a protoboard and driven from a function generator (**≈
   3. Only then add 1:1 600 Ω transformers in the audio lines, e.g. [Bourns SM-LP-5001E](https://www.mouser.com/ProductDetail/Bourns/SM-LP-5001E?qs=1dK%2Fvx87kV2hLBpgvZER%2Bg%3D%3D) or [Triad TY-145P](https://www.mouser.com/ProductDetail/Triad-Magnetics/TY-145P/?qs=sGAEpiMZZMv0IfuNuy2LUQkgC9gBe2%2Bkdh0RsLPEKuk%3D). Their 200 Hz–15 kHz response is fine for 1200 AFSK and voice.
 
 ## 6. PTT
+
+> **Correction (2026-10-18):** on the live IC-910H, CI-V PTT transmits a carrier **without the DATA IN audio**. The new design keys DATA (MAIN) pin 3 through a two-transistor gate driven by the CI-V cable's RTS and DTR lines (keys only when RTS is asserted and DTR is not): [ic910-ptt-correction.md](ic910-ptt-correction.md). The text below describes the original, superseded plan.
 
 PTT is **CAT only.** radio-ctl owns the CI-V port and every TX is gated by `--allow-transmit`, `NoTransmitGuard` and the TX arbiter (ADR-0002):
 
