@@ -202,7 +202,7 @@
             </label>
           {/each}
           <p class="muted">
-            Source: {status?.squelch_source ?? '–'}{status?.squelch_source === 'software'
+            Source: {status?.squelch_source === 'ftdi' ? 'hardware (radio SQL lines)' : (status?.squelch_source ?? '–')}{status?.squelch_source === 'software'
               ? ` (hiss MAIN ${status?.bands[0].hiss_dbfs?.toFixed(0) ?? '–'} / SUB ${status?.bands[1].hiss_dbfs?.toFixed(0) ?? '–'} dBFS)`
               : ''}. Satellite mode opens both gates.
           </p>

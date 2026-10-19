@@ -10,7 +10,7 @@
 | Part | Where | Notes |
 |---|---|---|
 | Audio hub, fan-out taps, meters | `internal/audio` | `yobert/alsa` backend verified capturing the UCA202 (`hw:CARD=CODEC`). `exec` fallback via `arecord`/`aplay`. `FakeSource` for `--fake-rig` |
-| Squelch gates | `internal/audio` (software), `internal/transport/modem.go` (FTDI) | `--squelch software` (default) until the NPN buffers are wired. Satellite mode (CI-V or tracker) and "gate off" bypass the gate. The software squelch leaves SSB/CW ungated |
+| Squelch gates | `internal/audio` (software), `internal/transport/modem.go` (FTDI) | `--squelch software` (default) until the NPN buffers are wired; `--squelch hardware` (alias `ftdi`) reads the FTDI lines, with `--squelch-invert[-main|-sub]` for polarity and `--ftdi-latency 1` for a snappier gate. Satellite mode (CI-V or tracker) and "gate off" bypass the gate. The software squelch leaves SSB/CW ungated |
 | TX arbiter | `internal/txarb` | Lease, dead-man 500 ms, TOT 180/30 s, drain-before-unkey, PTT read-back, interlock on all other PTT paths |
 | WebRTC | `internal/rtc` | Pion v4. **PCMU** (the §2 fallback) in both directions. One ICE UDP port (`--webrtc-udp`), WHEP-style `POST /api/v1/audio/session` |
 | Browser | `ui/src/lib/audio.svelte.ts`, `ui/src/components/audio/AudioBar.svelte` | Two tracks mixed in WebAudio (gain/mute/pan), SAT preset, hold-to-talk (button or Space), heartbeat 100 ms |

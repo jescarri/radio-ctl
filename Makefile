@@ -11,6 +11,7 @@
 #   make ui           # rebuild the web console into web/dist (needs Node.js)
 #   make ui-dev       # Vite dev server with hot reload, proxied to $(APIADDR)
 #   make ui-test      # console unit tests (Vitest) + browser tests (Playwright)
+#   make audio-check EXPECT=1000,1500   # bench-check the line-in (L = MAIN, R = SUB)
 #   make clean
 
 GO      ?= go
@@ -28,7 +29,7 @@ BAUD    ?= 19200
 RIGADDR ?= :4532
 APIADDR ?= :8080
 
-.PHONY: all build test conformance vet fmt run-fake run run-readonly live ui ui-deps ui-dev ui-test clean help
+.PHONY: all build test conformance vet fmt run-fake run run-readonly live ui ui-deps ui-dev ui-test audio-check clean help
 
 all: build
 
@@ -85,6 +86,11 @@ ui-dev: ui-deps
 ## ui-test: type-check, unit/component tests, then browser tests against a fake-rig daemon
 ui-test: ui-deps
 	cd ui && npm run check && npm test && npx playwright test
+
+## audio-check: record the line-in and report tone/level/health per channel (EXPECT=L,R Hz; records only)
+AUDIODEV ?= hw:CARD=CODEC
+audio-check:
+	scripts/audio-rx-check.py -D $(AUDIODEV) $(if $(EXPECT),--expect $(EXPECT))
 
 ## clean: remove built binaries
 clean:

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -141,6 +142,84 @@ func TestGateRules(t *testing.T) {
 	for _, c := range cases {
 		if got := gateFor(c.ov, c.sat, c.sq, c.mode, c.open); got != c.want {
 			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
+
+func TestParseSquelch(t *testing.T) {
+	for in, want := range map[string]string{"hardware": SquelchFTDI, "ftdi": SquelchFTDI, "HW": SquelchFTDI,
+		"software": SquelchSoftware, "off": SquelchOff} {
+		if got, err := ParseSquelch(in); err != nil || got != want {
+			t.Errorf("ParseSquelch(%q) = %q, %v", in, got, err)
+		}
+	}
+	if _, err := ParseSquelch("hiss"); err == nil {
+		t.Error("unknown source accepted")
+	}
+}
+
+// TestHubHardwareSquelch: with the FTDI source the gate follows SetSquelch
+// (not the audio), starts closed, and satellite mode still bypasses it.
+func TestHubHardwareSquelch(t *testing.T) {
+	type ev struct {
+		b    Band
+		open bool
+	}
+	evs := make(chan ev, 100)
+	var sat atomic.Bool
+	h := New(Config{
+		OpenCapture: func() (Source, error) { return &FakeSource{Unpaced: true}, nil },
+		Squelch:     "hardware",
+		Radio:       func() RadioContext { return RadioContext{SatMode: sat.Load(), Mode: [2]string{"USB", "FM"}} },
+		OnSquelch: func(b Band, open bool, src string) {
+			if src != SquelchFTDI {
+				t.Errorf("source %q", src)
+			}
+			evs <- ev{b, open}
+		},
+	})
+	if h.Status().Squelch != SquelchFTDI {
+		t.Fatalf("squelch source %q", h.Status().Squelch)
+	}
+	tap := h.Subscribe("t", 1000, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.Run(ctx)
+	waitGate := func(want [2]bool) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case b := <-tap.C():
+				if b.Open == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("gate never became %v", want)
+			}
+		}
+	}
+	waitGate([2]bool{false, false}) // closed until the lines say otherwise
+	h.SetSquelch(Main, true)        // MAIN on SSB: the radio's squelch still gates it
+	waitGate([2]bool{true, false})
+	h.SetSquelch(Main, false)
+	h.SetSquelch(Sub, true)
+	waitGate([2]bool{false, true})
+	h.SetSquelch(Sub, false)
+	sat.Store(true)
+	waitGate([2]bool{true, true})
+	cancel()
+	var got []ev
+	for len(evs) > 0 {
+		got = append(got, <-evs)
+	}
+	want := []ev{{Main, false}, {Sub, false}, {Main, true}, {Main, false}, {Sub, true}, {Sub, false}}
+	if len(got) != len(want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("events %v, want %v", got, want)
 		}
 	}
 }
