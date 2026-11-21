@@ -1,0 +1,29 @@
+# PTT gate — static truth-table read (pre-radio, radio DISCONNECTED).
+#
+# NO function generator: the RTS/DTR lines are driven in SOFTWARE through the real
+# FTDI cable by ../ptt-gate-check.py. benchctl only sets the scope up and reads it.
+# That is deliberate — only the real driver can reproduce "a program opened the
+# port", "the process crashed" and "the cable was unplugged".
+#
+#   Channel map (probe ground = common gate ground on every channel):
+#     C1 -> RTS pad          (0 V asserted / 5 V released)
+#     C2 -> DTR pad          (0 V asserted / 5 V released)
+#     C3 -> Q4 base          (BC547 NPN base, the R2/C2 debounce node; shape only)
+#     C4 -> PTTP = DATA MAIN pin 3   <-- the pass/fail channel (0 V = keyed)
+#   +5 V bench PSU --[10k]--> PTTP   (stands in for the radio pin-3 pull-up)
+#   Common ground: PSU GND = scope GND = DUT/FTDI GND
+#
+# Usage, per truth-table state set by ptt-gate-check.py --hold <state>:
+#   benchctl apply plans/gate-static.yaml
+#   benchctl scope measure 4 --params mean        # C4 mean: ~0 V keyed, ~5 V not
+#   benchctl scope capture 1 2 3 4 -o results/gate-<state>.csv
+name: ptt-gate-static
+safe_on_exit: false     # no FG to shut off; leave the scope live for the next state
+verify_wiring: false    # nothing for benchctl to drive, so nothing to verify
+steps:
+  - scope.setup:    {ch: 1, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 2, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 3, vdiv: 200m, offset: -0.4, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 4, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.timebase: {tdiv: 10m, delay: 0}
+  - scope.trigger:  {source: C4, mode: auto, level: 2.5, slope: fall}

@@ -1,0 +1,28 @@
+# PTT gate — turn-on / release timing (optional; radio DISCONNECTED).
+#
+# Same wiring and channel map as gate-static.yaml. Still NO function generator:
+# the edge is produced in software by toggling ptt-gate-check.py --hold states.
+# The scope triggers on the PTTP edge (C4) so the capture is centred on the event.
+#
+#   Turn-on  (key):     arm this plan, then run:  ptt-gate-check.py --hold key
+#                       C1 (RTS) falls -> C4 (PTTP) falls ~1 ms later.
+#   Release  (unkey):   set slope: rise below, arm, then: ptt-gate-check.py --hold idle
+#                       C4 (PTTP) returns high; base node (C3) decays over ~200 ms.
+#
+#   benchctl apply plans/gate-timing.yaml
+#   ptt-gate-check.py --hold key            # (in another shell) creates the edge
+#   benchctl scope capture 1 2 3 4 -o results/gate-turnon.csv
+#
+# These dynamic numbers (turn-on ~1.1 ms, tail ~9 ms, 1 ms glitch REJECTED) are
+# already validated on the SDG-driven bench in ../../ptt-bench/ with C2 = 4.7 uF.
+# Repeat here only to confirm the re-made board behaves the same.
+name: ptt-gate-timing
+safe_on_exit: false
+verify_wiring: false
+steps:
+  - scope.setup:    {ch: 1, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 2, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 3, vdiv: 200m, offset: -0.4, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 4, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.timebase: {tdiv: 1m, delay: 0}
+  - scope.trigger:  {source: C4, mode: normal, level: 2.5, slope: fall}  # rise for release
