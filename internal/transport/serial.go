@@ -2,6 +2,7 @@ package transport
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 
@@ -23,6 +24,10 @@ type Serial struct {
 	Path string
 	Baud int
 	Link LinkConfig
+	// HardwarePTT lets SetPTTLine key the RTS ∧ ¬DTR gate (ptt.go), and
+	// makes Open fail on a device without RTS/DTR. Off, the lines are still
+	// released on every open but can never be put in the keying state.
+	HardwarePTT bool
 
 	mu      sync.Mutex
 	link    *Link
@@ -59,7 +64,20 @@ func (s *Serial) openLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := ConfigureRaw(int(f.Fd()), s.Baud); err != nil {
+	err = control(f, func(fd int) error {
+		// TIOCEXCL: other (non-root) opens get EBUSY while we hold the port,
+		// so ModemManager or a stray script can't change the lines under us.
+		if err := unix.IoctlSetInt(fd, unix.TIOCEXCL, 0); err != nil {
+			return fmt.Errorf("transport: TIOCEXCL: %w", err)
+		}
+		if err := ConfigureRaw(fd, s.Baud); err != nil {
+			return err
+		}
+		// The open asserted RTS and DTR; release both so every open and
+		// reopen (USB unplug) starts with the PTT gate idle.
+		return s.releaseLines(fd)
+	})
+	if err != nil {
 		f.Close()
 		return err
 	}
@@ -103,14 +121,38 @@ func (s *Serial) Close() error {
 	if s.link == nil {
 		return nil
 	}
+	if s.f != nil {
+		_ = control(s.f, func(fd int) error {
+			_ = tiocmBic(fd, LineRTS|LineDTR) // unkey first; HUPCL does it again on the last close
+			// Drop TIOCEXCL too: if a blocked reader keeps the fd alive past
+			// Close (see control), a reopen must not fail with EBUSY.
+			return unix.IoctlSetInt(fd, unix.TIOCNXCL, 0)
+		})
+	}
 	err := s.link.Close()
 	s.link = nil
 	s.f = nil
 	return err
 }
 
+// control runs fn on f's descriptor without f.Fd(), which would switch the
+// file to blocking mode: a reader blocked in read(2) then keeps the tty open
+// after Close, so HUPCL never fires and TIOCEXCL locks out the reopen.
+func control(f *os.File, fn func(fd int) error) error {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ferr error
+	if err := rc.Control(func(fd uintptr) { ferr = fn(int(fd)) }); err != nil {
+		return err
+	}
+	return ferr
+}
+
 // ConfigureRaw puts fd into raw 8N1 mode at baud (any rate, via termios2
-// BOTHER), with blocking single-byte reads.
+// BOTHER), with blocking single-byte reads. HUPCL makes the kernel release
+// RTS and DTR on the last close, including a crash, so the PTT gate unkeys.
 func ConfigureRaw(fd, baud int) error {
 	t, err := unix.IoctlGetTermios(fd, unix.TCGETS2)
 	if err != nil {
@@ -120,7 +162,7 @@ func ConfigureRaw(fd, baud int) error {
 	t.Oflag = 0
 	t.Lflag = 0
 	t.Cflag &^= unix.CBAUD | unix.CSIZE | unix.PARENB | unix.CSTOPB | unix.CRTSCTS
-	t.Cflag |= unix.BOTHER | unix.CS8 | unix.CLOCAL | unix.CREAD
+	t.Cflag |= unix.BOTHER | unix.CS8 | unix.CLOCAL | unix.CREAD | unix.HUPCL
 	t.Ispeed = uint32(baud)
 	t.Ospeed = uint32(baud)
 	t.Cc[unix.VMIN] = 1

@@ -333,7 +333,8 @@ func (s *Session) GetPTT() (bool, error) {
 	return on, nil
 }
 
-// SetPTT keys or unkeys the transmitter. Unless the daemon was started with
+// SetPTT keys or unkeys the transmitter, over CI-V or, with a PTTKeyer,
+// through the hardware line (confirmed by a CI-V read-back). Unless the daemon was started with
 // transmit explicitly enabled it is refused before anything reaches the wire
 // (and the transport's NoTransmitGuard refuses it again independently).
 func (s *Session) SetPTT(on bool) error {
@@ -345,12 +346,18 @@ func (s *Session) SetPTT(on bool) error {
 			return err
 		}
 	}
-	b := byte(0)
-	if on {
-		b = 1
-	}
-	if err := s.set("set_ptt", civ.C_CTL_PTT, civ.S_PTT, []byte{b}); err != nil {
-		return err
+	if s.r.keyer != nil {
+		if err := s.setPTTLine(on); err != nil {
+			return err
+		}
+	} else {
+		b := byte(0)
+		if on {
+			b = 1
+		}
+		if err := s.set("set_ptt", civ.C_CTL_PTT, civ.S_PTT, []byte{b}); err != nil {
+			return err
+		}
 	}
 	s.r.st.update(func(st *state) { st.ptt = on })
 	s.r.bus.Publish(Event{Kind: EventPTT, On: ptrB(on), Source: "cat"})

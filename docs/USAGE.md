@@ -27,6 +27,7 @@ like Hamlib does, reads everything else it can, and prints `radio online`.
 | `--password SECRET` | — | require `\password <md5 of SECRET>` (`rigctld -A`) |
 | `--read-only` | off | refuse every frame that is not a query — observe, never change |
 | `--allow-transmit` | off | allow PTT, CW and VOX. **Off by default** |
+| `--ptt` | `cat` | how PTT keys: `cat` (CI-V `1C 00 01`) or `rts-dtr` (the RTS ∧ ¬DTR gate on DATA MAIN pin 3, [PTT correction](hardware/ic910-ptt-correction.md); each key/unkey confirmed by a CI-V `1C 00` read). `rts-dtr` needs `--allow-transmit` and `--device` |
 | `--mode-quirk` | off | firmware with FM/RTTY codes swapped (`HAVE_WEIRD_IC910_MODES`) |
 | `--db FILE` | `~/.config/radio-ctl/radio-ctl.db` | SQLite database: satellites, repeaters, simplex channels, settings |
 | `--presets FILE` | `~/.config/radio-ctl/presets.json` | legacy presets, imported once when the database is first created |

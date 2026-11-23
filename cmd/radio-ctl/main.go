@@ -93,6 +93,7 @@ func run(args []string) int {
 		password  = fs.String("password", "", "require \\password (MD5 of this secret) on rigctld connections")
 		readOnly  = fs.Bool("read-only", false, "refuse every CI-V frame that would change the radio")
 		allowTX   = fs.Bool("allow-transmit", false, "allow PTT, CW and VOX (transmit is refused by default)")
+		pttMode   = fs.String("ptt", "cat", "how to key: cat (CI-V 1C 00) or rts-dtr (hardware gate on DATA MAIN pin 3; needs --allow-transmit and --device)")
 		quirk     = fs.Bool("mode-quirk", false, "IC-910 firmware with swapped FM/RTTY mode codes")
 		dbPath    = fs.String("db", configPath("radio-ctl.db"), "SQLite database for satellites, repeaters, simplex channels and settings")
 		presets   = fs.String("presets", configPath("presets.json"), "legacy presets JSON, imported once when the database is created")
@@ -140,6 +141,17 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "radio-ctl: --read-only and --allow-transmit are mutually exclusive")
 		return 2
 	}
+	switch *pttMode {
+	case "cat":
+	case "rts-dtr":
+		if !*allowTX || *device == "" || *fake {
+			fmt.Fprintln(os.Stderr, "radio-ctl: --ptt rts-dtr needs --allow-transmit and a serial --device")
+			return 2
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "radio-ctl: --ptt must be cat or rts-dtr")
+		return 2
+	}
 	if (*tlsCert == "") != (*tlsKey == "") {
 		fmt.Fprintln(os.Stderr, "radio-ctl: --tls-cert and --tls-key go together")
 		return 2
@@ -162,6 +174,7 @@ func run(args []string) int {
 	}
 
 	var tr transport.Transport
+	var keyer rig.PTTKeyer
 	devName := *device
 	switch {
 	case *fake:
@@ -171,6 +184,10 @@ func run(args []string) int {
 		devName = "fake-rig"
 	case *device != "":
 		s := transport.NewSerial(*device, *baud, linkCfg)
+		s.HardwarePTT = *pttMode == "rts-dtr"
+		if s.HardwarePTT {
+			keyer = s
+		}
 		if err := s.Open(); err != nil {
 			fmt.Fprintf(os.Stderr, "radio-ctl: open %s: %v\n", *device, err)
 			return 1
@@ -181,7 +198,7 @@ func run(args []string) int {
 		return 2
 	}
 
-	r, err := rig.New(rig.Config{Transport: tr, Addr: byte(addr), ModeQuirk: *quirk, AllowTransmit: *allowTX, Logger: log})
+	r, err := rig.New(rig.Config{Transport: tr, Addr: byte(addr), ModeQuirk: *quirk, AllowTransmit: *allowTX, PTTKeyer: keyer, Logger: log})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "radio-ctl:", err)
 		return 1
@@ -195,7 +212,7 @@ func run(args []string) int {
 		log.Warn("initial read incomplete", "err", err)
 	}
 	log.Info("radio online", "device", devName, "baud", *baud, "civ", fmt.Sprintf("0x%02x", addr),
-		"read_only", *readOnly, "transmit", *allowTX)
+		"read_only", *readOnly, "transmit", *allowTX, "ptt", *pttMode)
 
 	db, err := openStore(*dbPath, *presets, log)
 	if err != nil {
