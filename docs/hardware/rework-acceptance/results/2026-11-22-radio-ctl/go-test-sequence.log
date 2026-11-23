@@ -1,0 +1,11 @@
+=== RUN   TestHardwarePTTSequence
+    ptt_hw_test.go:77: step 1: open-cat-idle
+    ptt_hw_test.go:82: step 2: cat-key-refused
+    ptt_hw_test.go:91: step 3: open-hw-idle
+    ptt_hw_test.go:96: step 4: keyed
+    ptt_hw_test.go:101: step 5: unkeyed
+    ptt_hw_test.go:106: step 6: keyed-again
+    ptt_hw_test.go:108: step 7: closed-while-keyed
+    ptt_hw_test.go:115: step 8: reopened-idle
+--- PASS: TestHardwarePTTSequence (75.81s)
+PASS

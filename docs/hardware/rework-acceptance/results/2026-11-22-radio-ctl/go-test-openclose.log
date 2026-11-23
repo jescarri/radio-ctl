@@ -1,0 +1,3 @@
+=== RUN   TestHardwarePTTOpenClose
+--- PASS: TestHardwarePTTOpenClose (2.07s)
+PASS

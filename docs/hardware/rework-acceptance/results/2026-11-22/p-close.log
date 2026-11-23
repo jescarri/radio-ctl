@@ -1,0 +1,4 @@
+Port OPEN and KEYED (RTS=0, DTR=5). Confirm PTTP ~0 V on the DMM now.
+  press Enter to CLOSE the port (simulates a clean exit)...Port CLOSED. The kernel releases both lines on close (HUPCL).
+  PTTP must now read ~5 V (unkeyed). Watch the DMM.
+  If it stays at 0 V, the gate would hold the radio keyed after exit - FAIL.

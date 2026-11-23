@@ -118,7 +118,7 @@ C4 (or let the script prompt you for the C4/DMM value):
 # shell A — hold each state in turn:
 sudo ./ptt-gate-check.py --hold idle   # then both, dtronly, key
 # shell B — read PTTP for each:
-benchctl scope measure 4 --params mean
+benchctl scope measure 4 mean
 benchctl scope capture 1 2 3 4 -o results/gate-key.csv   # archive the TX state
 
 # or, DMM-only, no second shell — the guided walk prompts for each reading:
@@ -146,8 +146,8 @@ the port:
 
 | Step | Command | C4 / PTTP expected |
 |------|---------|--------------------|
-| pyserial default open (asserts both) | `python3 -c 'import serial,time; serial.Serial("/dev/ttyUSB0"); time.sleep(5)'` | stays ~5 V |
-| raw read | `timeout 5 cat /dev/ttyUSB0` | stays ~5 V |
+| pyserial default open (asserts both) | `python3 -c 'import serial,time; s=serial.Serial("/dev/ttyUSB0"); time.sleep(5)'` (keep the object: an unassigned `Serial` closes at once) | stays ~5 V |
+| raw read | `timeout 5 cat /dev/ttyUSB0` | stays ~5 V (on this host `cat` didn't assert the lines, so this row is weak; the pyserial row is the real test) |
 | nothing running (port closed) | — | ~5 V |
 
 Tip: `benchctl apply plans/gate-timing.yaml` arms C4 to trigger on a falling edge, so
@@ -270,5 +270,6 @@ puts the signal on L. Exit status: `0` all PASS, `1` a WARN, `2` a FAIL.
 
 | Date | Suite | Outcome | File |
 |------|-------|---------|------|
-| _(fill in on the host)_ | PTT gate | | `results/…` |
-| | MAIN audio | | `results/…` |
+| 2026-11-22 | PTT gate (P1–P6, P5 unplug/replug) | PASS, notes on keyed offset and turn-on | [`results/2026-11-22/RESULTS.md`](results/2026-11-22/RESULTS.md) |
+| 2026-11-22 | radio-ctl `--ptt rts-dtr` on the bench + on air | PASS | [`results/2026-11-22-radio-ctl/RESULTS.md`](results/2026-11-22-radio-ctl/RESULTS.md) |
+| | MAIN audio | not run | |

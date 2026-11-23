@@ -1,0 +1,5 @@
+Holding state 'idle':  RTS 5 V (released)   DTR 5 V (released)
+  PTTP should read ~5 V (not keyed).
+  Probe freely. Ctrl-C to release and exit.
+
+releasing (idle).
