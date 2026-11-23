@@ -83,7 +83,7 @@ The PNP is **powered from the DTR pad itself**: it can only conduct when DTR is 
  DTR pad ────────────────┬──────────────┐
                          │              │ E
                    [ R_BE 100 kΩ ]   ( Q1 BC557, PNP )
-                         │              │ B            D1 1N4148: anode → Q1 base,
+                         │              │ B            D1 1N4001: anode → Q1 base,
  RTS pad ──[ R1 47 kΩ ]──●──────────────┘              cathode → Q1 emitter
                                         │ C            (reverse-bias clamp)
                                   [ R2 10 kΩ ]
@@ -103,9 +103,9 @@ The PNP is **powered from the DTR pad itself**: it can only conduct when DTR is 
 | R_BE | 100 kΩ | Holds Q1 off when RTS isn't driven low |
 | R2 | 10 kΩ | Q2 base current ≈ (5 − 0.2 − 0.65) / 10 k ≈ 0.4 mA. The DTR pad supplies about 0.5 mA in total |
 | R3 | 47 kΩ | Holds Q2 off against leakage |
-| D1 | 1N4148 | When RTS is high and DTR low, Q1's base sits 5 V above its emitter, at the BC557's 5 V reverse limit. D1 clamps it to ≈ 0.6 V |
+| D1 | 1N4001 | When RTS is high and DTR low, Q1's base sits 5 V above its emitter, at the BC557's 5 V reverse limit. D1 clamps it to ≈ 0.6 V. Low-current, slow clamp — any silicon diode works (1N400x rectifier or 1N4148 signal); orientation is what matters |
 | C1 | 1 nF | RF immunity near a 100 W rig (as on the squelch buffers) |
-| C2 (optional) | 1 µF, Q2 base → GND | With R2, ≈ 10 ms delay before keying, so pulses can't key the radio. Adds a few ms of TX tail |
+| C2 | **4.7 µF**, Q2 base → GND | Debounce / glitch filter. **Bench 2026-11-15 (C2 = 4.7 µF): a 1 ms RTS-low glitch is REJECTED — PTTP holds at 4.90 V, no key (PASS).** Turn-on ≈ 1.1 ms, TX tail ≈ 9 ms (R3·C2 decay ≈ 200 ms). Note: turn-on is limited by Q3's charge current, not R2·C2, so it barely grew from the 1 µF case (0.84 ms) — the bigger cap works by shrinking the base's voltage excursion during the glitch, not by lengthening turn-on. The ~4.4× longer tail confirms C2 ≈ 4.7 µF. Margin is ~10 % (rejection threshold ≈ turn-on ≈ 1.1 ms vs the 1 ms glitch); for robust multi-ms margin raise R2 rather than C2. (The earlier 1 µF build keyed on a 1 ms glitch — FAIL.) See [docs/hardware/ptt-bench/](ptt-bench/README.md). |
 
 - TO-92 pinout for both transistors: **flat face toward you, legs down: C – B – E**.
 - All grounds are one node: FTDI GND, Q2's emitter, R3, C1 and DATA MAIN pin 2. The CI-V and DATA grounds are already common chassis ground (validation report §4).
@@ -176,7 +176,7 @@ Scope CH1 on the RTS pad, CH2 on the DTR pad, CH3 on Q2's collector with a **10 
 | Same TX state, then `kill -9` the process | high within one USB round trip |
 | Same TX state, then pull the USB cable | high |
 | Host suspend/resume with the port closed | high |
-| Optional C2 fitted: a 1 ms RTS pulse | stays high |
+| With C2 = 4.7 µF fitted: a 1 ms RTS pulse | ✅ **stays high** — bench 2026-11-15: PTTP holds 4.90 V, Q2 base bumps only ~0.1 V, no key (the earlier 1 µF build keyed; turn-on ≈ 1.1 ms). See [docs/hardware/ptt-bench/](ptt-bench/README.md) |
 
 Also check the pad levels: released ≈ 5 V, asserted ≈ 0 V. If they are inverted, the EEPROM has `invert_rts`/`invert_dtr` set (§4.3).
 
@@ -198,12 +198,12 @@ Key through radio-ctl's arbiter with `--ptt rts-dtr`. Confirm the `1C 00` read-b
 |---|---|
 | 1 | BC557 PNP (TO-92) |
 | 1 | BC547 NPN (TO-92) |
-| 1 | 1N4148 |
+| 1 | 1N4001 (any 1N400x rectifier or 1N4148 signal diode) |
 | 2 | 47 kΩ |
 | 1 | 100 kΩ |
 | 1 | 10 kΩ |
 | 1 | 1 nF ceramic |
-| opt | 1 µF (C2, glitch filter) |
+| 1 | 4.7 µF (C2, debounce / glitch filter — bench-tuned up from 1 µF) |
 | — | One extra wire in the MAIN mini-DIN lead (pin 3) |
 
 ## 9. Doc updates once validated

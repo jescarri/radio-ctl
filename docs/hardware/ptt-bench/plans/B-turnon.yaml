@@ -1,0 +1,18 @@
+# Test B — turn-on (debounce) delay. DTR held 5V; RTS square 0-5V.
+# Expect PTTP (C4) to fall ~1.4 ms AFTER RTS (C1) goes low (not instant).
+# Delay is read from the captured CSV / screenshot (no cross-channel measure).
+name: ptt-B-turnon
+safe_on_exit: false           # leave it running so we can screenshot after
+verify_wiring: false
+steps:
+  - scope.setup:    {ch: 1, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 2, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 3, vdiv: 200m, offset: -0.4, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 4, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.timebase: {tdiv: 1m, delay: 0}
+  - scope.trigger:  {source: C1, mode: normal, level: 2.5, slope: fall}
+  - fg.set:    {ch: 2, wave: dc, offset: 5, load: hiz}
+  - fg.set:    {ch: 1, wave: square, freq: 10, amp: 5Vpp, offset: 2.5, duty: 50, load: hiz}
+  - fg.output: {ch: 2, state: on}
+  - fg.output: {ch: 1, state: on}
+  - wait: 1s

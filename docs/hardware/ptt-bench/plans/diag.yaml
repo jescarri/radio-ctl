@@ -1,0 +1,21 @@
+# Diagnostic: force the keying corner (RTS=0, DTR=5) and read every node.
+# Localizes where the chain breaks: inputs -> Q4 base -> PTTP.
+name: ptt-diag-keyed
+safe_on_exit: false
+verify_wiring: false
+steps:
+  - scope.setup:    {ch: 1, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 2, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 3, vdiv: 200m, offset: -0.4, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 4, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.timebase: {tdiv: 10m, delay: 0}
+  - scope.trigger:  {source: C1, mode: auto, level: 2.5, slope: rise}
+  - fg.set:    {ch: 1, wave: dc, offset: 0, load: hiz}
+  - fg.set:    {ch: 2, wave: dc, offset: 5, load: hiz}
+  - fg.output: {ch: 1, state: on}
+  - fg.output: {ch: 2, state: on}
+  - wait: 500ms
+  - scope.measure: {ch: 1, params: [mean]}   # RTS   (expect ~0)
+  - scope.measure: {ch: 2, params: [mean]}   # DTR   (expect ~5)
+  - scope.measure: {ch: 3, params: [mean]}   # Q4 base (expect ~0.7 if keying)
+  - scope.measure: {ch: 4, params: [mean]}   # PTTP  (expect ~0 if keyed)

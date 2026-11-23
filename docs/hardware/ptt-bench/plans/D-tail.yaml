@@ -1,0 +1,18 @@
+# Test D — release (TX tail). DTR held 5V; RTS slow square (2 Hz) so the keyed
+# state settles, then releases. Expect PTTP (C4) to rise SLOWLY after RTS goes
+# high — C2 bleeds through R12 (47k), R12*C2 ~ 47 ms. Tail read from the CSV.
+name: ptt-D-tail
+safe_on_exit: false
+verify_wiring: false
+steps:
+  - scope.setup:    {ch: 1, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 2, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 3, vdiv: 200m, offset: -0.4, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 4, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.timebase: {tdiv: 10m, delay: 0}
+  - scope.trigger:  {source: C1, mode: normal, level: 2.5, slope: rise}
+  - fg.set:    {ch: 2, wave: dc, offset: 5, load: hiz}
+  - fg.set:    {ch: 1, wave: square, freq: 2, amp: 5Vpp, offset: 2.5, duty: 50, load: hiz}
+  - fg.output: {ch: 2, state: on}
+  - fg.output: {ch: 1, state: on}
+  - wait: 1s
