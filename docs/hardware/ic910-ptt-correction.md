@@ -1,6 +1,6 @@
 # IC-910H PTT correction: key through the DATA socket, not CI-V
 
-- **Status:** Proposed, rev 2 (2026-10-18). Design chosen; no code yet. Supersedes the "PTT: CAT only" decision in the [audio interface doc](ic910-audio-interface.md) (TL;DR and §6) and the keying assumption in [ADR-0001](../adr/0001-direwolf-integration.md) §3 / [ADR-0002](../adr/0002-audio-streaming-webrtc.md).
+- **Status:** rev 3 (2026-11-22). Gate built and bench-accepted ([results](rework-acceptance/results/2026-11-22/RESULTS.md)); radio-ctl support implemented as `--ptt rts-dtr` (§6, [bench run](rework-acceptance/results/2026-11-22-radio-ctl/RESULTS.md)). Not yet keyed on the radio (§7.2–7.4). Supersedes the "PTT: CAT only" decision in the [audio interface doc](ic910-audio-interface.md) (TL;DR and §6) and the keying assumption in [ADR-0001](../adr/0001-direwolf-integration.md) §3 / [ADR-0002](../adr/0002-audio-streaming-webrtc.md).
 - **Related:** [bench validation report, 2026-10-18](validation-2026-10-18.md); Dire Wolf [Radio Interface Guide](https://github.com/wb2osz/direwolf-doc/blob/main/Radio-Interface-Guide.pdf) §7.1 (serial-port PTT, p. 18).
 
 ## TL;DR
@@ -131,9 +131,11 @@ The PNP is **powered from the DTR pad itself**: it can only conduct when DTR is 
 | Separate keyer with a firmware watchdog (e.g. ESP32) | ✅ | ✅ | ✅ also covers a hung radio-ctl | Extra device and firmware |
 | CI-V TOT as a backstop | — | — | — | Not available on the IC-910H (§2); use the front-panel TOT |
 
-## 6. Software changes for radio-ctl (to do; not implemented)
+## 6. Software changes for radio-ctl (implemented 2026-11-22)
 
 ### 6.1 Serial transport and keyer
+
+Implemented: `internal/transport/ptt.go` (`Serial.SetPTTLine`, `HardwarePTT`), `serial.go` (TIOCEXCL, HUPCL, release on open/close), `internal/rig/ptt.go` (`Config.PTTKeyer`, read-back confirm, `PTTConfirm` default 250 ms), `--ptt` in `cmd/radio-ctl`. The arbiter needed no change: it keys through `Session.SetPTT`, which now uses the keyer. Bench test: `internal/transport/ptt_hw_test.go` (`-tags hardware`, radio disconnected).
 
 | Change | Where |
 |---|---|

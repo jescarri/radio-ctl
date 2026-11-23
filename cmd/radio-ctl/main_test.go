@@ -191,6 +191,9 @@ func TestFlagValidation(t *testing.T) {
 		{"--fake-rig", "--log-level", "loud"},
 		{"--fake-rig", "--squelch", "loud"},
 		{"--fake-rig", "--audio-capture", "fake", "--squelch", "hardware"}, // needs the FTDI serial port
+		{"--fake-rig", "--ptt", "vox"},
+		{"--fake-rig", "--allow-transmit", "--ptt", "rts-dtr"}, // needs the FTDI serial port
+		{"--device", "/dev/null", "--ptt", "rts-dtr"},          // needs --allow-transmit
 	} {
 		if code := run(args); code != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, code)

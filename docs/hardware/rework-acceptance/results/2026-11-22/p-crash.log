@@ -1,0 +1,2 @@
+Port OPEN and KEYED (RTS=0, DTR=5). Confirm PTTP ~0 V on the DMM now.
+  press Enter to SIGKILL this process (simulates a crash)...  sending SIGKILL to self (pid 622506). PTTP must snap to ~5 V.

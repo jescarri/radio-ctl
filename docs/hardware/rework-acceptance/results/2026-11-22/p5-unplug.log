@@ -1,0 +1,3 @@
+Holding state 'key':  RTS 0 V (asserted)   DTR 5 V (released)
+  PTTP should read ~0 V (KEYED).
+  Probe freely. Ctrl-C to release and exit.

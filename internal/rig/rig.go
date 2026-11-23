@@ -34,6 +34,13 @@ type Config struct {
 	// AllowTransmit enables PTT keying and CW. It is false by default; the
 	// transport's NoTransmitGuard is an independent second interlock.
 	AllowTransmit bool
+	// PTTKeyer, when set, keys the transmitter through a hardware line (the
+	// RTS ∧ ¬DTR gate on DATA MAIN pin 3) instead of CI-V 1C 00 01. Every
+	// change is confirmed by reading CI-V 1C 00 back (see ptt.go).
+	PTTKeyer PTTKeyer
+	// PTTConfirm is how long SetPTT waits for the radio to report the new
+	// PTT state after a hardware key or unkey; 0 selects 250 ms.
+	PTTConfirm time.Duration
 	// Logger receives debug/diagnostic output; nil discards it.
 	Logger *slog.Logger
 }
@@ -44,6 +51,8 @@ type Rig struct {
 	addr      byte
 	quirk     bool
 	allowTX   bool
+	keyer     PTTKeyer
+	confirm   time.Duration
 	log       *slog.Logger
 	bus       *Bus
 	opMu      sync.Mutex // serializes whole operations (see package doc)
@@ -71,10 +80,15 @@ func New(cfg Config) (*Rig, error) {
 		addr:      addr,
 		quirk:     cfg.ModeQuirk,
 		allowTX:   cfg.AllowTransmit,
+		keyer:     cfg.PTTKeyer,
+		confirm:   cfg.PTTConfirm,
 		log:       log,
 		bus:       NewBus(),
 		st:        newState(),
 		startedAt: time.Now(),
+	}
+	if r.confirm <= 0 {
+		r.confirm = 250 * time.Millisecond
 	}
 	cfg.Transport.SetAsyncHandler(r.onAsync)
 	return r, nil

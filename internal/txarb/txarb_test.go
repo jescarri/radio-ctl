@@ -48,6 +48,11 @@ func newEnv(t *testing.T, o opts) *env {
 	p := audio.NewPlayer(func() (audio.Sink, error) { return sink, nil }, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	go p.Run(ctx)
+	for deadline := time.Now().Add(2 * time.Second); !p.Status().Running; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("player never started")
+		}
+	}
 	cfg := o.cfg
 	cfg.Rig, cfg.Player = r, p
 	cs := o.callsign
@@ -396,4 +401,32 @@ func TestReleaseWhenDrained(t *testing.T) {
 	if e.radioPTT() {
 		t.Fatal("still keyed")
 	}
+}
+
+func TestDeniedWithoutPlaybackDevice(t *testing.T) {
+	f := transport.NewFakeRig()
+	r, err := rig.New(rig.Config{Transport: transport.NewFakeLink(f, transport.LinkConfig{Timeout: 200 * time.Millisecond}), AllowTransmit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	// The device never opens (e.g. a mistyped --audio-playback card name).
+	p := audio.NewPlayer(func() (audio.Sink, error) { return nil, errors.New("no sound card named \"CODE\"") }, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go p.Run(ctx)
+	a := New(Config{Rig: r, Player: p, Callsign: func() string { return "XE1ABC" }})
+	defer a.Close()
+	a.SetEnabled(true)
+	a.SetTNCEnabled(true)
+	err = a.Key("tnc", TNC, &constSource{name: "tnc"})
+	var d *DeniedError
+	if !errors.As(err, &d) || !contains(d.Reason, "TX audio device is not available") {
+		t.Fatalf("Key = %v, want a denial for the missing device", err)
+	}
+	f.Snapshot(func(f *transport.FakeRig) {
+		if f.PTT {
+			t.Fatal("radio keyed without a playback device")
+		}
+	})
 }
