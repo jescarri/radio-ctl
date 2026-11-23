@@ -114,7 +114,10 @@ export class AudioLink {
       }
       pc.ontrack = (e) => {
         const idx = e.transceiver === sub ? 1 : e.transceiver === main ? 0 : -1;
-        if (idx >= 0) this.#route(idx, e.streams[0] ?? new MediaStream([e.track]));
+        // One stream per band: both server tracks share a stream id, and
+        // createMediaStreamSource on a two-track stream plays whichever track
+        // id sorts first (random), so a band could get the other's audio.
+        if (idx >= 0) this.#route(idx, new MediaStream([e.track]));
       };
       pc.onconnectionstatechange = () => {
         const s = pc.connectionState;
