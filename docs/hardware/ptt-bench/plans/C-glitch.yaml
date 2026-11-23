@@ -1,0 +1,19 @@
+# Test C — glitch rejection (the key safety claim). DTR held 5V; RTS gets a
+# 1 ms LOW glitch every 50 ms (square, 98% duty = 1 ms low). Expect NO key:
+#   C4 (PTTP) stays high  (min >= 4.5)
+#   C3 (Q4 base) peaks below threshold (max <= 0.55)
+name: ptt-C-glitch
+safe_on_exit: false
+verify_wiring: false
+steps:
+  - scope.setup:    {ch: 1, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 2, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 3, vdiv: 200m, offset: -0.4, coupling: dc, probe: 1x, on: true}
+  - scope.setup:    {ch: 4, vdiv: 1,    offset: -2.5, coupling: dc, probe: 1x, on: true}
+  - scope.timebase: {tdiv: 1m, delay: 0}
+  - scope.trigger:  {source: C1, mode: normal, level: 2.5, slope: fall}
+  - fg.set:    {ch: 2, wave: dc, offset: 5, load: hiz}
+  - fg.set:    {ch: 1, wave: square, freq: 20, amp: 5Vpp, offset: 2.5, duty: 98, load: hiz}
+  - fg.output: {ch: 2, state: on}
+  - fg.output: {ch: 1, state: on}
+  - wait: 1s

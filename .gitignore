@@ -6,3 +6,6 @@ bin/
 ui/node_modules/
 ui/test-results/
 ui/playwright-report/
+
+# Editor local history (e.g. VS Code Local History)
+.history/

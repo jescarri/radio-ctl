@@ -1,0 +1,18 @@
+# PTT gate bench wiring — electrically verifiable links only.
+#   benchctl wiring show   --plan plans/wiring.yaml
+#   benchctl wiring verify --plan plans/wiring.yaml
+#
+# Full rig (passive scope taps on the DUT are not in this list because benchctl
+# has no source to drive them; see docs/hardware/ptt-bench/README for the map):
+#   FG CH1  -> DUT RTS input  (and scope C1 taps that node)
+#   FG CH2  -> DUT DTR input  (and scope C2 taps that node)
+#   scope C3 -> DUT Q4 base   (R11/R12/C1/C2 junction)   [passive tap]
+#   scope C4 -> DUT PTTP node (DATA MAIN pin 3)           [passive tap]
+#   +5V bench PSU -> 10k pull-up -> PTTP   (emulates radio pin-3 pull-up)
+#   +5V bench PSU -> DMM V       (rail sanity check)
+#   Common ground: PSU GND = FG GND = scope GND = DUT GND
+name: ptt-wiring
+wiring:
+  - {from: "fg:CH1", to: "scope:C1", note: "RTS drive line, tapped by C1"}
+  - {from: "fg:CH2", to: "scope:C2", note: "DTR drive line, tapped by C2"}
+  - {from: "ext:5V", to: "dmm:V", expect: {function: vdc, value: 5, tolerance: "5%"}, note: "PTTP pull-up rail"}
