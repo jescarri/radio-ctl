@@ -1,0 +1,27 @@
+# MAIN receive audio — inject a test tone (radio DISCONNECTED).
+#
+# The radio is the normal source of AF OUT; with it unplugged, the function
+# generator stands in for it. The RX path has NO divider (the divider is only on
+# the card->radio TX path), so drive the card's line-in directly at radio level.
+#
+#   FG CH1 --> DATA MAIN pin 5 (AF OUT wire) --> UCA202 LINE IN L tip
+#   FG GND --- DATA MAIN pin 2 (GND)         --- UCA202 LINE IN L sleeve
+#   (optional) scope C1 across pin5/pin2 to confirm the injected level
+#
+# Level: the radio's AF OUT maxes at 300 mV rms; 0.3 Vrms sine ~= 0.85 Vpp.
+# Load hiz: the UCA202 line-in is ~27 k, essentially unloaded.
+#
+#   benchctl apply plans/audio-main-tone.yaml
+#   ./audio-rx-check.py --json | tee results/audio-main.json   # read L/MAIN only
+#   benchctl safe                                               # tone off when done
+name: audio-main-tone
+safe_on_exit: false     # keep the tone on while audio-rx-check.py records
+verify_wiring: false
+steps:
+  - scope.setup:    {ch: 1, vdiv: 200m, offset: 0, coupling: ac, probe: 1x, on: true}
+  - scope.timebase: {tdiv: 500u, delay: 0}
+  - scope.trigger:  {source: C1, mode: auto, level: 0, slope: rise}
+  - fg.set:    {ch: 1, wave: sine, freq: 1000, amp: 0.85Vpp, offset: 0, load: hiz}
+  - fg.output: {ch: 1, state: on}
+  - wait: 1s
+  - scope.measure: {ch: 1, params: [vpp, freq]}   # expect ~0.85 Vpp, ~1 kHz
