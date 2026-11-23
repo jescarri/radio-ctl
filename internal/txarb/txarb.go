@@ -248,6 +248,10 @@ func (a *Arbiter) blockedLocked(kind Kind) string {
 		return "no station callsign configured"
 	case a.cfg.Player == nil:
 		return "no TX audio device (--audio-playback)"
+	case !a.cfg.Player.Status().Running:
+		// Keying with no device would send a blank carrier, and queued TNC
+		// audio would never drain, so the frame-end unkey never comes.
+		return "the TX audio device is not available (" + a.cfg.Player.Status().Error + ")"
 	case kind == TNC && !a.tncEnabled:
 		return "TNC mode is off"
 	}
