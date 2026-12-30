@@ -1,5 +1,9 @@
 # radio-ctl
 
+<p align="center">
+  <img src="docs/logo.jpg" alt="radio-ctl logo: a gopher wearing headphones at a transceiver, with a satellite overhead" width="400">
+</p>
+
 A modern control daemon for the **ICOM IC-910(H)** (2 m / 70 cm / 23 cm) over CI-V CAT.
 One binary gives you:
 
