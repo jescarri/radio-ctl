@@ -17,6 +17,9 @@ One binary gives you:
   radio through a pass — with a map, sky plot and the radio's frequencies live in the
   web console.
 
+The story behind it is on my blog: **[RadioCTL: A rigctld-Inspired Service That Controls the Radio](https://jesus.identitylabs.mx/blog/radioctl-core/)**
+(first of an [eight-part series](#blog-series)).
+
 **Transmit safety:** radio-ctl never keys the transmitter unless started with
 `--allow-transmit`. PTT, CW and VOX-on are refused in the rig layer *and* again in the
 transport. `--read-only` refuses every CI-V frame that is not a pure query.
@@ -50,6 +53,17 @@ Guides: **[docs/USAGE.md](docs/USAGE.md)** (flags, API, presets, clients) ·
 [docs/COMMANDS.md](docs/COMMANDS.md) (rigctld ↔ CI-V mapping, parity notes) ·
 [docs/COMMISSIONING.md](docs/COMMISSIONING.md) (what this radio actually supports) ·
 [docs/DESIGN.md](docs/DESIGN.md) (architecture).
+
+## Blog series
+
+1. [RadioCTL: A rigctld-Inspired Service That Controls the Radio](https://jesus.identitylabs.mx/blog/radioctl-core/)
+2. [The Web Interface, Part 1: Audio, Buffers, and Direwolf](https://jesus.identitylabs.mx/blog/web-audio-direwolf/)
+3. [The Web Interface, Part 2: Satellite Tracking](https://jesus.identitylabs.mx/blog/web-satellite-tracking/)
+4. [Hardware for RadioCTL: the USB sound card, the audio interface, and the PTT circuit I had to build](https://jesus.identitylabs.mx/blog/ptt-hardware-interface/)
+5. [benchctl: A CLI to Automate My Bench Equipment](https://jesus.identitylabs.mx/blog/benchctl-bench-automation/)
+6. [Validating the PTT Circuit on the Bench](https://jesus.identitylabs.mx/blog/ptt-circuit-validation/)
+7. [Keying the IC-910 from software: the PTT gate meets radio-ctl](https://jesus.identitylabs.mx/blog/radio-ctl-ptt-on-air/)
+8. [radio-ctl in daily use: a tour of the web console](https://jesus.identitylabs.mx/blog/radio-ctl-web-console/)
 
 ## Architecture
 
