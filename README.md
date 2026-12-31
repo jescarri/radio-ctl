@@ -21,7 +21,7 @@ One binary gives you:
   radio through a pass — with a map, sky plot and the radio's frequencies live in the
   web console.
 
-The story behind it is on my blog: **[RadioCTL: running an Icom IC-910H from the browser](https://jesus.identitylabs.mx/blog/radioctl-core/)**
+The story behind it is on my blog: **[RadioCTL: web and rigctld control for the Icom IC-910H](https://jesus.identitylabs.mx/blog/radioctl-core/)**
 (first of an [eight-part series](#blog-series)).
 
 **Transmit safety:** radio-ctl never keys the transmitter unless started with
@@ -60,14 +60,14 @@ Guides: **[docs/USAGE.md](docs/USAGE.md)** (flags, API, presets, clients) ·
 
 ## Blog series
 
-1. [RadioCTL: running an Icom IC-910H from the browser](https://jesus.identitylabs.mx/blog/radioctl-core/)
+1. [RadioCTL: web and rigctld control for the Icom IC-910H](https://jesus.identitylabs.mx/blog/radioctl-core/)
 2. [The Web Interface, Part 1: Ham Radio Audio over WebRTC](https://jesus.identitylabs.mx/blog/web-audio-direwolf/)
 3. [The Web Interface, Part 2: Satellite Tracking with Doppler](https://jesus.identitylabs.mx/blog/web-satellite-tracking/)
-4. [My IC-910H transmitted silence, so I built a PTT circuit](https://jesus.identitylabs.mx/blog/ptt-hardware-interface/)
-5. [benchctl: controlling my electronics bench from a Go CLI](https://jesus.identitylabs.mx/blog/benchctl-bench-automation/)
-6. [A 1 ms glitch keyed my PTT circuit until I changed one part](https://jesus.identitylabs.mx/blog/ptt-circuit-validation/)
-7. [Keying an IC-910H from software, and three bugs I hit](https://jesus.identitylabs.mx/blog/radio-ctl-ptt-on-air/)
-8. [RadioCTL in daily use: a tour of the web console](https://jesus.identitylabs.mx/blog/radio-ctl-web-console/)
+4. [Audio and PTT interface for the Icom IC-910H](https://jesus.identitylabs.mx/blog/ptt-hardware-interface/)
+5. [benchctl: a Go CLI for Siglent bench instruments](https://jesus.identitylabs.mx/blog/benchctl-bench-automation/)
+6. [Bench tests of the IC-910H PTT circuit](https://jesus.identitylabs.mx/blog/ptt-circuit-validation/)
+7. [Hardware PTT support in RadioCTL for the Icom IC-910H](https://jesus.identitylabs.mx/blog/radio-ctl-ptt-on-air/)
+8. [The RadioCTL web console](https://jesus.identitylabs.mx/blog/radio-ctl-web-console/)
 
 ## Architecture
 
