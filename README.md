@@ -136,3 +136,15 @@ upstream (e.g. not clobbering VOX delay on `set_mode`, the transmit interlock) a
 in [docs/COMMANDS.md](docs/COMMANDS.md#rigctld-parity-and-deliberate-deviations).
 Hardware limits found during commissioning (no CAT RIT offset, no SWR/ALC meters, no
 DCS, …) are in [docs/COMMISSIONING.md](docs/COMMISSIONING.md).
+
+## License
+
+radio-ctl is free software: you can redistribute it and/or modify it under the terms of
+the GNU General Public License, version 3 or (at your option) any later version. See
+[LICENSE](LICENSE).
+
+`internal/rigctld` is a port of [Hamlib](https://github.com/Hamlib/Hamlib)'s
+`rigctl_parse.c` and `rigctld.c` (GPL-2.0-or-later), © Stephane Fillod, Nate Bargmann,
+Terry Embry and The Hamlib Group. The CI-V behaviour in `internal/rig` and
+`internal/transport` follows Hamlib's Icom backend (LGPL-2.1-or-later), © Stephane Fillod
+and the Hamlib contributors.
